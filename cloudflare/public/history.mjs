@@ -5,9 +5,14 @@ export async function hash(data){
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('')
 }
 export async function snapshot(r){
-  // Exclude prices and TTL labels so re-running the same batch cannot inflate scale.
-  const fingerprint=await hash([r.rows.map(([s,n,k,i,h,w,o])=>[s,n,k,i,h,w,o]),
-    r.loops.map(l=>[l.session,l.turn,l.length]),r.large.map(l=>[l.session,l.turn,l.bytes]),r.largeCount])
+  // Only billed turns identify a batch. Keep their order within each session,
+  // but never hash import-order session numbers, global turn numbers or prices.
+  const sessions=new Map()
+  for(const [id,,tier,fresh,read,write,out] of r.rows){
+    if(!sessions.has(id))sessions.set(id,[])
+    sessions.get(id).push([tier,fresh,read,write,out])
+  }
+  const fingerprint=await hash(r.sessions.map(({id,tools})=>JSON.stringify([sessions.get(id),tools])).sort())
   return {capturedAt:r.capturedAt,fingerprint,groups:r.groups,turns:r.turns,count:r.sessions.length,rules:r.rules}
 }
 const nat=n=>Number.isSafeInteger(n)&&n>=0

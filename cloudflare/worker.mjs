@@ -10,7 +10,7 @@ export async function scoreboard(db){
     FROM recent r WHERE run_type!='start'
   ) SELECT (SELECT count(DISTINCT session_hash) FROM recent) starters,
     count(DISTINCT session_hash) activated, count(*) real_audits,
-    count(DISTINCT CASE WHEN exported_action IN ('hook','markdown','png') THEN session_hash END) adopted,
+    count(DISTINCT CASE WHEN exported_action IN ('hook','png') THEN session_hash END) adopted,
     count(DISTINCT CASE WHEN created_at-first_at BETWEEN 86400 AND 604800 AND run_type='recheck_diff' THEN session_hash END) returned,
     (SELECT count(*) FROM ca_bug_reports WHERE created_at BETWEEN unixepoch()-604800 AND unixepoch()) bugs FROM runs`).first()
   const pct=(n,d)=>d?100*n/d:0
@@ -23,7 +23,7 @@ async function telemetry(db,b){
     await db.prepare(`INSERT OR IGNORE INTO ca_runs(session_hash,audit_id,run_type) VALUES(?,'start:'||date('now'),'start')`).bind(b.session_hash).run()
   }else if(b.event==='run'){
     if(!id(b.audit_id)||!['initial','recheck_diff'].includes(b.run_type)||![b.session_bucket,b.turn_bucket].every(x=>['1','2-10','11-100','101+'].includes(x))||
-      !Array.isArray(b.rules_hit)||b.rules_hit.length!==6||!b.rules_hit.every(n=>Number.isSafeInteger(n)&&n>=0)||![undefined,null,'hook','markdown','png'].includes(b.exported_action))return invalid()
+      !Array.isArray(b.rules_hit)||b.rules_hit.length!==6||!b.rules_hit.every(n=>Number.isSafeInteger(n)&&n>=0)||![undefined,null,'hook','png'].includes(b.exported_action))return invalid()
     await db.prepare(`INSERT INTO ca_runs(session_hash,audit_id,run_type,session_bucket,turn_bucket,rules_hit_json,exported_action)
       VALUES(?,?,?,?,?,?,?) ON CONFLICT(session_hash,audit_id) DO UPDATE SET exported_action=coalesce(excluded.exported_action,ca_runs.exported_action)`)
       .bind(b.session_hash,b.audit_id,b.run_type,b.session_bucket,b.turn_bucket,JSON.stringify(b.rules_hit),b.exported_action??null).run()

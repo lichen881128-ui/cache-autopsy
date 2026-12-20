@@ -8,7 +8,11 @@ export function csv(r){
   const headings=['Session','Turn','Price tier','Fresh','Cache read','Cache write','Output','Cost (0.1 microcent)','Event']
   return [headings,...r.rows].map(row=>row.map(cell).join(',')).join('\r\n')
 }
-export const preview=s=>s.length<=24000?s:s.slice(0,24000)+'\n… Preview only. Copy or download for all rows.'
+export function csvPreview(r){
+  const prefix=csv({rows:r.rows.slice(0,150)})
+  return preview(prefix,r.rows.length>150)
+}
+export const preview=(s,truncated=false)=>!truncated&&s.length<=24000?s:s.slice(0,24000)+'\n… Preview only. Copy or download for all rows.'
 export function summary(r,quota=false){
   const pct=(a,b)=>b?Number(a*10000n/b)/100:0
   const missed=r.misses.reduce((n,m)=>n+m.rebuilt,0)

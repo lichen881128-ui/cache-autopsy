@@ -18,7 +18,7 @@ export async function audit(files,ttl,rates,fallback=[]){
     return codex?(fallback[1]||'gpt5'):(fallback[0]||'sonnet')
   }
   function session(id){
-    if(!sessions.has(id))sessions.set(id,{id:sessions.size+1,model:'',turns:[],calls:new Map(),events:[],ids:new Map(),epoch:0,queued:[]})
+    if(!sessions.has(id))sessions.set(id,{id:sessions.size+1,model:'',pending:[],turns:[],calls:new Map(),events:[],ids:new Map(),epoch:0,queued:[]})
     return sessions.get(id)
   }
   function tool(s,b,row){
@@ -28,7 +28,9 @@ export async function audit(files,ttl,rates,fallback=[]){
     const cmd=String(args?.command??args?.cmd??args?.file_path??args?.path??JSON.stringify(args)).trim().replace(/\s+/g,' ')
     const bash=/^(bash|shell|exec_command|shell_command)$/.test(name)
     const kind=bash?'Bash':({read:'Read',glob:'Glob',grep:'Grep',edit:'Edit',write:'Write'})[name]
-    const call={kind:typeof kind==='string'?kind:'Other',key:name+':'+cmd,prefix:name+':'+(bash?cmd.split(' ').slice(0,2).join(' '):cmd),
+    const path=args?.file_path??args?.path
+    const key=JSON.stringify([name,...Object.keys(args??{}).sort().map(k=>[k,args[k]])])
+    const call={kind:typeof kind==='string'?kind:'Other',key,path,prefix:bash?name+':'+cmd.split(' ').slice(0,2).join(' '):null,
       light:/^(read|glob|grep)$/.test(name)||bash&&/^(?:ls|pwd|git status|git diff --stat|head|tail|wc)(?: |$)/.test(cmd)&&!/[;|&`$<>\n]/.test(String(args?.command??args?.cmd)),row}
     if(id!=null)s.calls.set(id,call)
     if(row)row.tools.push(call);else s.queued.push(call)
@@ -42,21 +44,27 @@ export async function audit(files,ttl,rates,fallback=[]){
     if(!call)return
     s.calls.delete(id)
     const code=b.exit_code??value?.exit_code??value?.metadata?.exit_code??/"exit_code"\s*:\s*(-?\d+)/.exec(body)?.[1]??/exit(?:ed with)? code[: ]+(-?\d+)/i.exec(body)?.[1]
-    call.failed=b.is_error===true||Number(code)!==0&&Number.isFinite(Number(code))||b.is_error!==false&&code==null&&/(?:^|\n)\s*(?:error:|failed:|fatal:|traceback |exception:)/i.test(body)
-    call.error=body.trim().slice(0,160).replace(/\d+/g,'#')
+    call.failed=b.is_error!==false&&(b.is_error===true||Number(code)!==0&&Number.isFinite(Number(code))||code==null&&/(?:^|\n)\s*(?:error:|failed:|fatal:|traceback |exception:)/i.test(body))
+    if(call.failed)call.error=JSON.stringify([code==null?null:String(code),b.error_type??b.error,body.trim().slice(0,512).replace(/[!！]+$/,'')])
   }
   function ingest(s,x,time){
     const p=x.payload??x, m=x.message??p, type=p.type??x.type
     if(x.type==='compacted'||type==='context_compacted'||x.subtype==='compact_boundary'||x.isCompactSummary)s.epoch++
     const model=m.model??p.model??x.model
     if(typeof model==='string')s.model=model.toLowerCase()
-    // Codex repeats the prior token_count when only rate-limit metadata changes.
+    let u=m.usage??x.usage??p.info?.last_token_usage??p.last_token_usage
+    // Rate-limit updates repeat cumulative counters, sometimes in a different key order.
     if(type==='token_count'&&p.info?.total_token_usage){
-      const totals=JSON.stringify(p.info.total_token_usage)
-      if(totals===s.lastTotals){result.duplicates++;return}
+      const a=p.info.total_token_usage
+      const totals=[a.input_tokens??0,a.cached_input_tokens??a.input_tokens_details?.cached_tokens??0,a.output_tokens??0,a.reasoning_output_tokens??0,a.total_tokens??0]
+      if(!totals.every(valid)){result.skipped++;return}
+      if(totals.every((n,i)=>n===s.lastTotals?.[i])){result.duplicates++;return}
+      if(!u){
+        const [input_tokens,cached_input_tokens,output_tokens,reasoning_output_tokens]=totals.map((n,i)=>Math.max(0,n-(s.lastTotals?.[i]??0)))
+        u={input_tokens,cached_input_tokens,output_tokens,reasoning_output_tokens}
+      }
       s.lastTotals=totals
     }
-    let u=m.usage??x.usage??p.info?.last_token_usage??p.last_token_usage
     if(!u&&('input_tokens' in p||'cached_input_tokens' in p))u=p
     const blocks=Array.isArray(m.content)?m.content:[p]
     let row
@@ -66,14 +74,23 @@ export async function audit(files,ttl,rates,fallback=[]){
       const hour=u.cache_creation?.ephemeral_1h_input_tokens??0
       const write=u.cache_creation_input_tokens??(hour+(u.cache_creation?.ephemeral_5m_input_tokens??0)), out=u.output_tokens??0, input=u.input_tokens??0
       if(![read,write,out,input,hour].every(valid)||hour>write||codex&&read>input||!(read+write+out+input)){result.skipped++;return}
-      const uid=m.id??x.requestId, prev=uid&&s.ids.get(uid)
-      if(prev){row=prev;result.duplicates++}
-      else{
-        row={time,model:s.model,key:tier(s.model,codex),codex,read,write,hour,out,fresh:codex?input-read:input,epoch:s.epoch,tools:s.queued,thinking:!!u.reasoning_output_tokens}
+      const aliases=[m.id&&'message:'+m.id,x.requestId&&'request:'+x.requestId].filter(Boolean)
+      row=aliases.map(id=>s.ids.get(id)).find(Boolean)
+      const fresh=codex?input-read:input
+      if(row){
+        result.duplicates++
+        // Streaming fragments may omit earlier input counters or repeat a smaller output.
+        row.fresh=Math.max(row.fresh,fresh);row.read=Math.max(row.read,read)
+        row.write=Math.max(row.write,write);row.hour=Math.max(row.hour,hour)
+        row.out=Math.max(row.out,out);row.thinking||=!!u.reasoning_output_tokens
+        if(!Number.isFinite(row.time))row.time=time
+      }else{
+        row={time,model:s.model,key:tier(s.model,codex),codex,read,write,hour,out,fresh,epoch:s.epoch,tools:s.queued,thinking:!!u.reasoning_output_tokens}
         for(const c of s.queued)c.row=row
         s.queued=[];s.turns.push(row)
-        if(uid)s.ids.set(uid,row)
       }
+      for(const id of aliases)s.ids.set(id,row)
+      if(Number.isFinite(time))result.capturedAt=Math.max(result.capturedAt,time)
     }
     for(const b of blocks){
       if(b?.type==='thinking'||b?.type==='redacted_thinking'){if(row)row.thinking=true}
@@ -83,6 +100,7 @@ export async function audit(files,ttl,rates,fallback=[]){
   }
   for(const file of files){
     let id=Symbol(),tail=''
+    const clocks=new Map()
     const decoder=new TextDecoder()
     function line(raw){
       if(!raw.trim())return
@@ -93,14 +111,22 @@ export async function audit(files,ttl,rates,fallback=[]){
       if(key)id=String(key)
       const s=session(id), time=stamp(x.timestamp??x.payload?.timestamp)
       if(meta)s.codex=true
-      if(Number.isFinite(time))result.capturedAt=Math.max(result.capturedAt,time)
-      try{ingest(s,x,time)}catch{result.skipped++}
+      // Keep undated tool results and compact boundaries next to their preceding event.
+      if(Number.isFinite(time))clocks.set(s,time)
+      s.pending.push({x,time,order:clocks.get(s)??-Infinity})
     }
     for await(const chunk of file.stream()){
       const lines=(tail+decoder.decode(chunk,{stream:true})).split('\n')
       tail=lines.pop();for(const raw of lines)line(raw)
     }
     line(tail+decoder.decode())
+  }
+  for(const s of sessions.values()){
+    s.pending.sort((a,b)=>a.order-b.order)
+    for(const {x,time} of s.pending){
+      try{ingest(s,x,time)}catch{result.skipped++}
+    }
+    s.pending=[]
   }
   const dot=(a,b)=>a.reduce((sum,n,i)=>sum+BigInt(n)*BigInt(b[i]),0n)
   for(const s of sessions.values()){
@@ -135,7 +161,7 @@ export async function audit(files,ttl,rates,fallback=[]){
         const seconds=(t.time-prev.time)/1000
         cause=seconds>ttl?'TTL':prev.model!==t.model?'Model':prev.epoch!==t.epoch?'Compact':'Prefix?'
         result.misses.push({session:s.id,turn:t.n,cause,seconds:Number.isFinite(seconds)?seconds:null,from:prev.read,to:t.read,rebuilt:eligible,cost:excess,
-          factor:rate[1]?Number((rate[t.codex?0:t.hour===t.write?4:2]/rate[1]).toFixed(2)):0})
+          factor:rate[1]?Number(((t.codex?rate[0]:((t.write-t.hour)*rate[2]+t.hour*rate[4])/t.write)/rate[1]).toFixed(2)):0})
         result.missCost+=excess
         t.rebuilt=eligible
         if(t.inWindow)result.windowWaste+=eligible
@@ -149,10 +175,14 @@ export async function audit(files,ttl,rates,fallback=[]){
       prev=t
     }
     flushHigh();flushLight()
-    if(prev)result.sessions.push({id:s.id,turns:s.turns.length,hits,total,cost})
+    if(prev){
+      // Retain only allowlisted tool kinds on billed turns, never raw arguments/results.
+      const tools=s.events.filter(c=>c.row).map(c=>[c.row.local,c.kind])
+      result.sessions.push({id:s.id,turns:s.turns.length,hits,total,cost,tools})
+    }
     s.ends=ends
-    let chain=[],last,seenRead=false
-    const billed=new Set()
+    let chain=[],last
+    const billed=new Set(),reads=new Set()
     function flushLoop(){
       if(chain.length>=3){
         let cost=0n,tokens=0
@@ -160,18 +190,18 @@ export async function audit(files,ttl,rates,fallback=[]){
           billed.add(row);cost+=row.cost;tokens+=row.size+row.out
           if(row.inWindow)result.windowWaste+=row.size+row.out-(row.rebuilt??0)
         }
-        result.loops.push({session:s.id,turn:chain[0].row?.n??0,length:chain.length,kind:chain[0].kind,blind:chain[0].kind==='Edit'&&!seenRead,cost,tokens})
+        result.loops.push({session:s.id,turn:chain[0].row?.n??0,length:chain.length,kind:chain[0].kind,blind:chain[0].kind==='Edit'&&!reads.has(chain[0].path),cost,tokens})
         result.loopCost+=cost;result.loopTokens+=tokens
       }
       chain=[]
     }
     for(const c of s.events){
-      const similar=last&&(last.key===c.key||last.prefix===c.prefix&&c.error&&last.error===c.error)
+      const similar=last?.failed&&last.error===c.error&&(last.key===c.key||c.prefix&&last.prefix===c.prefix)
       if(!c.failed||!similar){
         if(c.failed&&last?.failed&&!similar&&last.kind===c.kind)result.iterations++
         flushLoop()
       }
-      if(c.kind==='Read')seenRead=true
+      if(c.kind==='Read'&&c.path&&!c.failed)reads.add(c.path)
       if(c.failed)chain.push(c)
       last=c
     }

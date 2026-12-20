@@ -10,8 +10,8 @@ import {audit} from './public/audit.mjs'
 import {engine} from './public/thread.mjs'
 import {prices,cents,money} from './public/prices.mjs'
 import {sample} from './public/sample.mjs'
-import {snapshot,merge,valid,diff} from './public/history.mjs'
-import {draw,cell,csv,preview,markdown,summary,findings} from './public/report.mjs'
+import {hash,snapshot,merge,valid,diff} from './public/history.mjs'
+import {draw,cell,csv,csvPreview,preview,markdown,summary,findings} from './public/report.mjs'
 import {hook,settings} from './public/hook.mjs'
 const read=p=>readFileSync(new URL(p,import.meta.url),'utf8')
 const secret='/Users/secret-name/private-repo/sk-ant-xxx.jsonl $(echo INJECT) <img onerror=x>'
@@ -140,7 +140,7 @@ test('SQLite telemetry: UTC starts dedup, non-real excluded, adoption allowlist,
   for(let i=0;i<2;i++)await post({...runEvent,event:'start'})
   assert.equal(db.sql.prepare('SELECT count(*) n FROM ca_runs').get().n,1)
   await post(runEvent);assert.equal((await scoreboard(db)).adopted,0)
-  for(const exported_action of ['hook','markdown','png'])assert.equal((await post({...runEvent,exported_action})).status,200)
+  for(const exported_action of ['hook','png'])assert.equal((await post({...runEvent,exported_action})).status,200)
   const row=await scoreboard(db);assert.equal(row.real_audits,1);assert.equal(row.adoption_pct,100);assert.equal(row.returned,0)
 })
 test('SQLite return window is elapsed seconds, not calendar days; feedback dedup and model pricing',async t=>{
@@ -193,8 +193,99 @@ test('UI offline drop, sample isolation, change invalidation, real start before 
   select(f(90000));await $('run').onclick();await $('copy').onclick();await $('png').onclick();assert.match($('diff').textContent,/month/);assert.equal(network.length,0)
   browser.onLine=true;events.length=0;select(new File(['{bad'],'bad.jsonl'));await $('run').onclick();assert.deepEqual(events,['start','parse']);assert.equal(network[0].real,true)
   select(f(180000));await $('run').onclick();await $('copy').onclick();assert.equal(network.length,3);assert.equal(network[2].exported_action,'hook')
-  $('type').value='csv';$('type').onchange();await $('copy').onclick();assert.equal(network.length,3);assert.doesNotMatch(JSON.stringify(network),leaks)
+  $('download').onclick()
+  for(const type of ['markdown','csv']){
+    $('type').value=type;$('type').onchange();await $('copy').onclick();$('download').onclick()
+    assert.equal(network.length,3)
+  }
+  assert.doesNotMatch(JSON.stringify(network),leaks)
   select(new File([],'empty.jsonl'));await $('run').onclick();assert.equal(network.length,3)
+})
+test('P1.1: reversed files of one session use chronological cold start and TTL',async()=>{
+  const part=(n,h,w)=>file([{...claude(n,h,w),timestamp:1700000000+n,sessionId:'same'}])
+  const r=await audit([part(400,0,10000),part(0,10000,0)],300,prices)
+  assert.equal(r.cold,0);assert.equal(r.gap,34500000n);assert.equal(Number(r.gap)/1e9,0.0345)
+  assert.deepEqual(r.misses.map(m=>[m.cause,m.seconds]),[['TTL',400]])
+})
+const cumulative=(total_token_usage,last_token_usage)=>({type:'event_msg',payload:{type:'token_count',info:{total_token_usage,last_token_usage}}})
+test('P1.2: Codex total-only records bill nonnegative deltas',async()=>{
+  const r=await run([cumulative({input_tokens:100,cached_input_tokens:20,output_tokens:5}),cumulative({input_tokens:250,cached_input_tokens:80,output_tokens:12})])
+  assert.deepEqual([r.turns,r.input,r.read,r.output],[2,250,80,12]);assert.deepEqual(r.rows[1].slice(3,7),[90,60,0,7])
+})
+test('P1.3: cumulative key order cannot duplicate the last usage',async()=>{
+  const a={input_tokens:100,cached_input_tokens:20,output_tokens:5}
+  const r=await run([cumulative(a,a),cumulative(Object.fromEntries(Object.entries(a).reverse()),a)])
+  assert.deepEqual([r.turns,r.duplicates,r.input],[1,1,100])
+})
+test('P1.4: streaming request and message aliases retain final usage once',async()=>{
+  const lines=[1,1001,5].map((n,i)=>{
+    const x=claude(i,20,0);x.message.usage.output_tokens=n
+    if(i<2)x.requestId='r';if(i)x.message.id='m'
+    return x
+  })
+  const r=await run(lines);assert.deepEqual([r.turns,r.output,r.read,r.duplicates],[1,1001,20,2])
+})
+const editInput=old_string=>({file_path:'B',old_string,new_string:'replacement'})
+const edits=(args,errors,failed=true)=>args.flatMap((arg,i)=>[claude(i,0,1,[{type:'tool_use',id:i,name:'Edit',input:editInput(arg)}]),response(i,errors[i],failed)])
+test('P1.5: Edit iterations and Hook require matching parameters AND errors',async t=>{
+  const same=['A','A','A'],different=['A','B','C']
+  for(const lines of [edits(different,same),edits(same,different)]){
+    const r=await run(lines);assert.equal(r.loops.length,0);assert.equal(r.iterations,2)
+  }
+  const r=await run(edits(same,same));assert.equal(r.loops.length,1)
+  const home=mkdtempSync(fileURLToPath(new URL('.hook-',import.meta.url)));t.after(()=>rmSync(home,{recursive:true,force:true}))
+  const invoke=(arg,error)=>spawnSync('sh',['-c',hook(r)],{env:{...process.env,HOME:home,DRY_RUN:'0'},input:JSON.stringify({session_id:'s',tool_name:'Edit',tool_input:editInput(arg),hook_event_name:error?'PostToolUseFailure':'PreToolUse',error})}).status
+  for(const arg of different)assert.equal(invoke(arg,'not found'),0)
+  assert.equal(invoke('C'),0)
+  for(const error of different)assert.equal(invoke('C',error),0)
+  assert.equal(invoke('C'),0)
+  for(let i=0;i<2;i++)assert.equal(invoke('C','C'),0)
+  assert.equal(invoke('C'),2);assert.equal(invoke('D'),0)
+})
+test('P1.6: explicit success beats exit-code prose',async()=>{
+  assert.equal((await run(edits(['a','a','a'],Array(3).fill('Exit code 1'),false))).loops.length,0)
+})
+test('P1.7: Read only covers its own Edit path',async()=>{
+  for(const file_path of ['A','B']){
+    const read={type:'tool_use',name:'Read',input:{file_path},id:'read'}
+    const r=await run([claude(-1,0,0,[read]),response('read','ok',false),...edits(['a','a','a'],['x','x','x'])])
+    assert.equal(r.loops[0].blind,file_path==='A')
+  }
+})
+test('P1.8: blended 5m and 1h cliff factor',async()=>{
+  const b=claude(400,0,10000);b.message.usage.cache_creation={ephemeral_5m_input_tokens:5000,ephemeral_1h_input_tokens:5000}
+  const r=await run([claude(0,10000,0),b]);assert.equal(r.misses[0].factor,16.25);assert.equal(r.gap,45750000n)
+})
+const auditId=s=>hash([runEvent.session_hash,s.fingerprint,s.capturedAt])
+test('P1.9: independent session permutations share fingerprint and audit ID',async()=>{
+  const a=file([claude(1,10,0),claude(2,20,0)]),b=file([claude(3,30,0)])
+  const x=await snapshot(await audit([a,b],300,prices)),y=await snapshot(await audit([b,a],300,prices))
+  assert.equal(x.fingerprint,y.fingerprint);assert.equal(await auditId(x),await auditId(y))
+})
+test('P1.10: trailing non-billable records cannot create a Diff or return',async t=>{
+  const a=claude(0,10,0),x=await snapshot(await run([a])),y=await snapshot(await run([a,{timestamp:time(90000)},{timestamp:time(90001),usage:{input_tokens:-1}}]))
+  assert.equal(x.capturedAt,y.capturedAt);assert.equal(await auditId(x),await auditId(y));assert.equal(diff(merge(memory(),[x,y])),null)
+  const db=database(t)
+  await api(db,'/api/telemetry',{...runEvent,audit_id:await auditId(x)})
+  db.sql.exec('UPDATE ca_runs SET created_at=unixepoch()-90000')
+  await api(db,'/api/telemetry',{...runEvent,audit_id:await auditId(y),run_type:'recheck_diff'})
+  const row=await scoreboard(db);assert.equal(row.real_audits,1);assert.equal(row.returned,0)
+})
+test('P1.11: no adoption for new CSV/Markdown or historical Markdown',async t=>{
+  const db=database(t)
+  for(const exported_action of ['markdown','csv'])assert.equal((await api(db,'/api/telemetry',{...runEvent,exported_action})).status,400)
+  db.sql.exec("INSERT INTO ca_runs(session_hash,audit_id,run_type,exported_action) VALUES('old','old','initial','markdown')")
+  assert.equal((await scoreboard(db)).adopted,0)
+  for(const [i,exported_action] of ['png','hook'].entries()){
+    await api(db,'/api/telemetry',{...runEvent,session_hash:String(i).repeat(64),exported_action})
+    assert.equal((await scoreboard(db)).adopted,i+1)
+  }
+})
+test('P1.12: preview reads only a prefix of 500,000 rows; export stays complete',()=>{
+  let reads=0
+  const rows=new Proxy(Array(500000).fill([1,2,'sonnet',4,5,6,7,8,'']),{get(a,k){if(/^\d+$/.test(String(k)))assert.ok(++reads<=200);return a[k]}})
+  const prefix=csvPreview({rows});assert.match(prefix,/Preview only/);assert.ok(reads>=100&&prefix.length<25000)
+  assert.equal(csv({rows:Array(500).fill([1])}).split('\r\n').length,501)
 })
 test('100 MB / 50,000 lines streamed across 20 files in an isolated worker under two seconds',async t=>{
   const make=(obj,n)=>{const s=JSON.stringify(obj);return s.padEnd(n-1,' ')+'\n'}

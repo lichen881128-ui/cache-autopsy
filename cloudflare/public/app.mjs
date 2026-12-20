@@ -3,12 +3,12 @@ import {prices} from './prices.mjs'
 import {hash,snapshot,valid,key,merge,diff} from './history.mjs'
 import {sample} from './sample.mjs'
 import {hook,settings} from './hook.mjs'
-import {summary,findings,csv,markdown,preview,png,draw} from './report.mjs'
+import {summary,findings,csv,csvPreview,markdown,preview,png,draw} from './report.mjs'
 const $=id=>document.getElementById(id),say=s=>$('status').textContent=s
 const compute=engine(),memory=new Map()
 const store={getItem(k){try{return localStorage.getItem(k)??memory.get(k)}catch{return memory.get(k)}},
   setItem(k,v){memory.set(k,v);try{localStorage.setItem(k,v)}catch{say('Storage unavailable; history lasts only for this page.')}}}
-let files=[],report,anchor,comparison,payload,full='',generation=0,busy=false,demo=false
+let files=[],report,anchor,comparison,payload,generation=0,busy=false,demo=false
 const post=(path,data)=>fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),referrerPolicy:'no-referrer'})
 const send=data=>{if(navigator.onLine&&data)post('telemetry',data).catch(()=>{})}
 const bucket=n=>n===1?'1':n<=10?'2-10':n<=100?'11-100':'101+'
@@ -37,7 +37,7 @@ function remember(incoming){
 }
 window.addEventListener('storage',e=>{if(e.key===key)refresh()})
 function clear(){
-  generation++;report=anchor=payload=null;demo=false;full=''
+  generation++;report=anchor=payload=null;demo=false
   $('results').hidden=true
   for(const id of ['copy','download','png'])$(id).disabled=true
   for(const id of ['summary','estimate','findings','report'])$(id).textContent=''
@@ -70,11 +70,13 @@ for(const id of presets){
   if(value&&Array.from($(id).options).some(x=>x.value===value))$(id).value=value
   $(id).onchange=clear
 }
+function exportText(type){
+  return type==='csv'?csv(report):type==='hook'?hook(report):type==='settings'?settings:markdown(report,comparison)
+}
 function output(){
   if(!report)return
   const type=$('type').value
-  full=type==='csv'?csv(report):type==='hook'?hook(report):type==='settings'?settings:markdown(report,comparison)
-  $('report').textContent=preview(full)
+  $('report').textContent=type==='csv'?csvPreview(report):preview(exportText(type))
 }
 function render(){
   if(!report)return
@@ -122,16 +124,16 @@ async function copy(text){
 }
 $('copyCmd').onclick=()=>copy($('command').textContent)
 function adopted(type,token){
-  if(token===generation&&payload&&['hook','markdown','png'].includes(type))send({...payload,exported_action:type})
+  if(token===generation&&payload)send({...payload,exported_action:type})
 }
 $('copy').onclick=async()=>{
   const token=generation,type=$('type').value
-  if(report&&full&&await copy(full))adopted(type,token)
+  if(report&&await copy(exportText(type))&&type==='hook')adopted(type,token)
 }
 $('download').onclick=()=>{
-  if(!report||!full)return
+  if(!report)return
   const type=$('type').value
-  download(({hook:'anti-loop-guard.sh',settings:'settings-fragment.json',markdown:'brief.md',csv:'turns.csv'})[type],full);adopted(type,generation)
+  download(({hook:'anti-loop-guard.sh',settings:'settings-fragment.json',markdown:'brief.md',csv:'turns.csv'})[type],exportText(type))
 }
 $('png').onclick=async()=>{
   if(!report)return

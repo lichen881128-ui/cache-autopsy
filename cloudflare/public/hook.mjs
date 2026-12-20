@@ -24,7 +24,8 @@ marker='bash -o pipefail -c '
 if cmd.startswith(marker) and 'CA_OUTPUT_LIMIT' in cmd:
     try: cmd=shlex.split(cmd)[6]
     except (ValueError,IndexError): pass
-key=digest(tool+':'+(' '.join(cmd.split()) if cmd else args.get('file_path','')))
+signature={**args,'command':cmd} if tool=='Bash' else args
+key=digest(json.dumps([tool,signature],sort_keys=True))
 with path.open('a+') as f:
     fcntl.flock(f,fcntl.LOCK_EX)
     f.seek(0)
@@ -42,8 +43,10 @@ with path.open('a+') as f:
     else:
         response=x.get('tool_response',{})
         failed=event=='PostToolUseFailure' or isinstance(response,dict) and (response.get('is_error') or response.get('exit_code',0)!=0)
+        error=digest(json.dumps([x.get('error'),x.get('error_type'),response],sort_keys=True))
+        if error!=state.get('error'): count=0
         f.seek(0); f.truncate()
-        json.dump({'key':key,'count':count+1 if failed else 0},f)
+        json.dump({'key':key,'error':error,'count':count+1 if failed else 0},f)
 PY
 `
 }
