@@ -46,7 +46,7 @@ export function draw(canvas,r,d,light=false){
   canvas.width=1200;canvas.height=675
   const c=canvas.getContext('2d'),ink=light?'#102635':'#f2fcfa',accent=light?'#006749':'#70edbb'
   function rect(x,y,w,h,color){c.fillStyle=color;c.fillRect(x,y,w,h)}
-  function label(text,x,y,size,color=ink){c.fillStyle=color;c.font=`600 ${size}px system-ui`;c.fillText(text,x,y,1110-x/2)}
+  function label(text,x,y,size,color=ink){c.fillStyle=color;c.font=`600 ${size}px system-ui`;c.fillText(text,x,y,Math.max(40,1136-x))}
   rect(0,0,1200,675,light?'#f3f8f5':'#102635')
   label('PROMPT CACHE   /   LOCAL AUDIT',64,75,25,accent)
   label(`${Number(r.hit)}% hit`,60,195,92)

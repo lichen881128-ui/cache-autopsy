@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readFileSync,mkdtempSync,rmSync} from 'node:fs'
+import {readFileSync,mkdtempSync,rmSync,readdirSync,writeFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {DatabaseSync} from 'node:sqlite'
 import {Worker} from 'node:worker_threads'
@@ -211,6 +211,89 @@ const cumulative=(total_token_usage,last_token_usage)=>({type:'event_msg',payloa
 test('P1.2: Codex total-only records bill nonnegative deltas',async()=>{
   const r=await run([cumulative({input_tokens:100,cached_input_tokens:20,output_tokens:5}),cumulative({input_tokens:250,cached_input_tokens:80,output_tokens:12})])
   assert.deepEqual([r.turns,r.input,r.read,r.output],[2,250,80,12]);assert.deepEqual(r.rows[1].slice(3,7),[90,60,0,7])
+})
+test('Counter reset rebases every field, including when only cache drops',async()=>{
+  for(const input_tokens of [12000,52000]){
+    const r=await run([cumulative({input_tokens:50000,cached_input_tokens:40000,output_tokens:8}),
+      cumulative({input_tokens,cached_input_tokens:0,output_tokens:10}),cumulative({input_tokens:input_tokens+100,cached_input_tokens:20,output_tokens:11})])
+    assert.deepEqual(r.rows.map(x=>x.slice(3,7)),[[10000,40000,0,8],[input_tokens,0,0,10],[80,20,0,1]])
+  }
+})
+test('Mixed tool results include base64, URLs and opaque objects in carried UTF-8 tax',async()=>{
+  const data='A'.repeat(20480)
+  for(const block of [{type:'image',source:{data}},{type:'image_url',image_url:{url:data}},{type:'other',data}]){
+    const r=await run([claude(0,0,1),response(1,[{type:'text',text:'图'},block],false),claude(1,0,1)])
+    const bytes=Buffer.byteLength('图\n'+JSON.stringify(block))
+    assert.equal(r.largeCount,1);assert.equal(r.large[0].bytes,bytes);assert.equal(r.large[0].tax,Math.ceil(bytes/4))
+  }
+})
+test('OpenAI request fragments maximize inclusive input and cache independently',async()=>{
+  const r=await run([[10000,0],[10000,8000],[9000,7000]].map(([input_tokens,cached_input_tokens])=>({requestId:'r',model:'gpt-5',usage:{input_tokens,cached_input_tokens}})))
+  assert.deepEqual([r.turns,r.input,r.read,r.rows[0][3],r.total],[1,10000,8000,2000,3500000n])
+})
+test('Conditional prices refresh fetches full ESM and never appends to asset errors',async t=>{
+  const req=new Request('https://test/prices.mjs',{headers:{'If-None-Match':'*','If-Modified-Since':time(1)}})
+  const env={DB:database(t),ASSETS:{fetch:r=>r.headers.has('If-None-Match')||r.headers.has('If-Modified-Since')?new Response(null,{status:304}):new Response(read('public/prices.mjs'))}}
+  const res=await worker.fetch(req,env);assert.equal(res.status,200)
+  const source=await res.text();assert.match(source,/Object.assign\(prices,/)
+  const mod=await import('data:text/javascript,'+encodeURIComponent(source));assert.ok(mod.prices.sonnet)
+  env.ASSETS.fetch=()=>new Response('missing',{status:404})
+  const missing=await worker.fetch(req,env);assert.equal(missing.status,404);assert.equal(await missing.text(),'missing')
+})
+test('Same Claude session separates main, sidechains and individual agents',async()=>{
+  const files=[[null,false],[null,true],['a',true],['b',true]].map(([agentId,isSidechain],i)=>file([{
+    ...claude(i,i?0:40000,i?20000:0,[],i?'claude-haiku':'claude-sonnet'),sessionId:'s',agentId,isSidechain}]))
+  const r=await audit(files,300,prices)
+  assert.deepEqual([r.sessions.length,r.misses.length,r.gap,r.cold],[4,0,0n,60000])
+})
+test('Codex token_count before function_call attributes all three failed turns',async()=>{
+  const r=await run([1,2,3].flatMap(i=>[cumulative({input_tokens:i*100}),
+    {payload:{type:'function_call',name:'exec_command',id:'item'+i,call_id:i,arguments:'{"cmd":"make"}'}},
+    {payload:{type:'function_call_output',call_id:i,output:'Process exited with code 1'}}]))
+  assert.deepEqual(r.sessions[0].tools,[[1,'Bash'],[2,'Bash'],[3,'Bash']]);assert.equal(r.loops[0].length,3)
+  assert.equal(r.loopCost,r.total);assert.equal(r.loopTokens,300)
+})
+test('o3-pro recognizes nested cached tokens without Codex metadata',async()=>{
+  const r=await run([{model:'o3-pro',usage:{input_tokens:10000,input_tokens_details:{cached_tokens:8000}}}])
+  assert.deepEqual(r.rows[0].slice(2,5),['pro',2000,8000]);assert.equal(r.input,10000)
+})
+test('Undated Opus 4.0 and 4.1 use legacy prices',async()=>{
+  const r=await run(['claude-opus-4-0','claude-opus-4-1'].map((model,i)=>claude(i,0,0,[],model)))
+  assert.deepEqual(r.rows.map(x=>x[2]),['legacyOpus','legacyOpus']);assert.equal(r.total,7800000n)
+})
+function hookState(t){
+  const home=mkdtempSync(fileURLToPath(new URL('.hook-',import.meta.url)));t.after(()=>rmSync(home,{recursive:true,force:true}))
+  const dir=home+'/.claude/cache-autopsy-state',script=hook({loops:[],largeCount:0})
+  const invoke=(tool_response,session_id='s')=>spawnSync('sh',['-c',script],{env:{...process.env,HOME:home,DRY_RUN:'0'},input:JSON.stringify({session_id,tool_name:'Edit',tool_input:{},hook_event_name:tool_response?'PostToolUse':'PreToolUse',tool_response})}).status
+  return {invoke,path:()=>dir+'/'+readdirSync(dir)[0]}
+}
+test('Hook handles null session IDs',t=>{
+  const {invoke}=hookState(t);assert.equal(invoke({},null),0)
+})
+test('Hook rebuilds truncated state on next result',t=>{
+  const {invoke,path}=hookState(t);assert.equal(invoke({}),0);writeFileSync(path(),'{')
+  assert.equal(invoke({exit_code:1}),0);assert.equal(JSON.parse(readFileSync(path(),'utf8')).count,1)
+})
+test('Hook only counts numeric nonzero status or explicit error',t=>{
+  const {invoke,path}=hookState(t)
+  for(const code of [null,'0','unknown',0,1,'-2']){
+    assert.equal(invoke({exit_code:code}),0);assert.equal(JSON.parse(readFileSync(path(),'utf8')).count,[1,'-2'].includes(code)?1:0)
+  }
+  for(let i=0;i<3;i++)assert.equal(invoke({is_error:true}),0)
+  assert.equal(invoke(),2)
+})
+test('Large PNG labels respect right inset including cliff totals',()=>{
+  const labels=[],ctx={fillRect(){},fillText:(...args)=>labels.push(args)}
+  draw({getContext:()=>ctx},{hit:100,gap:10n**25n,turns:1e12,loops:[],largeCount:1e10,misses:Array(100000).fill({cause:'TTL'})})
+  assert.ok(labels.some(([text,x])=>text==='100000'&&x===1030))
+  for(const [,x,,width] of labels)assert.equal(width,Math.max(40,1136-x))
+})
+test('Fractional Unix seconds preserve milliseconds',async()=>{
+  const r=await run([{...claude(0,0,1),timestamp:1700000000.125}]);assert.equal(r.capturedAt,1700000000125)
+})
+test('Anonymous history header does not take session S1',async()=>{
+  const r=await run([{type:'file-history-snapshot'},{...claude(0,0,1),sessionId:'real'},response(1,'x'.repeat(20480)),{...claude(1,0,1),sessionId:'real'}])
+  assert.deepEqual([r.sessions[0].id,r.rows[0][0],r.large[0].session,r.large[0].carried],[1,1,1,1])
 })
 test('P1.3: cumulative key order cannot duplicate the last usage',async()=>{
   const a={input_tokens:100,cached_input_tokens:20,output_tokens:5}

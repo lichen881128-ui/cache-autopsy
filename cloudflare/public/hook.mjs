@@ -17,7 +17,7 @@ args=x['tool_input']
 def digest(value): return hashlib.sha256(value.encode()).hexdigest()
 root=pathlib.Path.home()/'.claude'/'cache-autopsy-state'
 root.mkdir(parents=True,exist_ok=True,mode=0o700)
-path=root/digest(x.get('session_id',''))
+path=root/digest(x.get('session_id') or '')
 cmd=args.get('command','')
 marker='bash -o pipefail -c '
 # Use the original command for matching a reviewed, wrapped invocation.
@@ -29,7 +29,8 @@ key=digest(json.dumps([tool,signature],sort_keys=True))
 with path.open('a+') as f:
     fcntl.flock(f,fcntl.LOCK_EX)
     f.seek(0)
-    state=json.loads(f.read() or '{}')
+    try: state=json.loads(f.read() or '{}')
+    except json.JSONDecodeError: state={}
     count=state.get('count',0) if state.get('key')==key else 0
     if event=='PreToolUse':
         if count>=3:
@@ -42,7 +43,12 @@ with path.open('a+') as f:
             print(json.dumps({'hookSpecificOutput':{'hookEventName':event,'permissionDecision':'ask','permissionDecisionReason':'Review Bash command with 200-line / 16 KiB cap; stderr merged.','updatedInput':{**args,'command':wrapped}}}))
     else:
         response=x.get('tool_response',{})
-        failed=event=='PostToolUseFailure' or isinstance(response,dict) and (response.get('is_error') or response.get('exit_code',0)!=0)
+        code=response.get('exit_code') if isinstance(response,dict) else None
+        if isinstance(code,str):
+            try: code=int(code)
+            except ValueError: code=None
+        failed=(event=='PostToolUseFailure' or isinstance(response,dict) and response.get('is_error') is True
+                or type(code) in (int,float) and code!=0)
         error=digest(json.dumps([x.get('error'),x.get('error_type'),response],sort_keys=True))
         if error!=state.get('error'): count=0
         f.seek(0); f.truncate()

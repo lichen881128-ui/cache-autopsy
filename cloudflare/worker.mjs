@@ -49,7 +49,8 @@ export default {async fetch(req,env){
   if(req.method==='GET'&&(path==='/api/model-pricing'||path==='/prices.mjs')){
     const data=await catalog(db)
     if(path.startsWith('/api'))return json(data)
-    const asset=await env.ASSETS.fetch(req)
+    const asset=await env.ASSETS.fetch(new Request(req.url))
+    if(!asset.ok)return asset
     return new Response((await asset.text())+'\nObject.assign(prices,'+JSON.stringify(data)+')',{headers:{'Content-Type':'text/javascript','Cache-Control':'no-cache'}})
   }
   if(path.startsWith('/api/')){

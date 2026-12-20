@@ -5,9 +5,9 @@ export async function audit(files,ttl,rates,fallback=[]){
     iterations:0,unknown:0,windowTokens:0,windowWaste:0,misses:[],loops:[],large:[],late:[],overkill:[],rows:[],groups:{},sessions:[]}
   const enc=new TextEncoder(), sessions=new Map()
   const valid=n=>Number.isSafeInteger(n)&&n>=0
-  const stamp=t=>typeof t==='string'?Date.parse(t):valid(t)?new Date(t<1e11?t*1000:t).getTime():NaN
+  const stamp=t=>typeof t==='string'?Date.parse(t):Number.isFinite(t)&&t>=0?new Date(t<1e11?t*1000:t).getTime():NaN
   function tier(model,codex){
-    if(/opus/.test(model))return /opus-4-(?:[01]-|20)|opus-3|3-opus/.test(model)?'legacyOpus':'opus'
+    if(/opus/.test(model))return /opus-4-(?:[01](?:-|$)|20)|opus-3|3-opus/.test(model)?'legacyOpus':'opus'
     if(/sonnet/.test(model))return 'sonnet'
     if(/haiku/.test(model))return 'haiku'
     if(/pro\b/.test(model))return 'pro'
@@ -18,11 +18,11 @@ export async function audit(files,ttl,rates,fallback=[]){
     return codex?(fallback[1]||'gpt5'):(fallback[0]||'sonnet')
   }
   function session(id){
-    if(!sessions.has(id))sessions.set(id,{id:sessions.size+1,model:'',pending:[],turns:[],calls:new Map(),events:[],ids:new Map(),epoch:0,queued:[]})
+    if(!sessions.has(id))sessions.set(id,{model:'',pending:[],turns:[],calls:new Map(),events:[],ids:new Map(),epoch:0,queued:[]})
     return sessions.get(id)
   }
   function tool(s,b,row){
-    const name=String(b.name||'').toLowerCase(), id=b.id??b.call_id
+    const name=String(b.name||'').toLowerCase(), id=b.call_id??b.id
     let args=b.input??b.arguments??{}
     if(typeof args==='string')try{args=JSON.parse(args)}catch{args={cmd:args}}
     const cmd=String(args?.command??args?.cmd??args?.file_path??args?.path??JSON.stringify(args)).trim().replace(/\s+/g,' ')
@@ -38,11 +38,23 @@ export async function audit(files,ttl,rates,fallback=[]){
   }
   function response(s,b){
     const id=b.tool_use_id??b.call_id, call=s.calls.get(id), value=b.content??b.output??''
-    const body=typeof value==='string'?value:Array.isArray(value)?value.map(x=>x?.text??'').join('\n'):JSON.stringify(value)
+    const blockText=x=>{
+      if(typeof x==='string')return x
+      if((!x?.type||x.type==='text')&&typeof x?.text==='string')return x.text
+      return JSON.stringify(x)
+    }
+    const body=Array.isArray(value)?value.map(blockText).join('\n'):blockText(value)
     const bytes=body.length>=4096?enc.encode(body).length:0
     if(bytes>=16384)result.large.push({session:s.id,turn:s.turns.length,bytes,kind:call?.kind??'Other',epoch:s.epoch})
     if(!call)return
     s.calls.delete(id)
+    // A token_count between call and output already claimed the queued call.
+    // Otherwise the preceding token_count billed it.
+    if(b.type==='function_call_output'&&!call.row&&s.turns.length){
+      call.row=s.turns.at(-1)
+      call.row.tools.push(call)
+      s.queued.splice(s.queued.indexOf(call),1)
+    }
     const code=b.exit_code??value?.exit_code??value?.metadata?.exit_code??/"exit_code"\s*:\s*(-?\d+)/.exec(body)?.[1]??/exit(?:ed with)? code[: ]+(-?\d+)/i.exec(body)?.[1]
     call.failed=b.is_error!==false&&(b.is_error===true||Number(code)!==0&&Number.isFinite(Number(code))||code==null&&/(?:^|\n)\s*(?:error:|failed:|fatal:|traceback |exception:)/i.test(body))
     if(call.failed)call.error=JSON.stringify([code==null?null:String(code),b.error_type??b.error,body.trim().slice(0,512).replace(/[!！]+$/,'')])
@@ -60,7 +72,8 @@ export async function audit(files,ttl,rates,fallback=[]){
       if(!totals.every(valid)){result.skipped++;return}
       if(totals.every((n,i)=>n===s.lastTotals?.[i])){result.duplicates++;return}
       if(!u){
-        const [input_tokens,cached_input_tokens,output_tokens,reasoning_output_tokens]=totals.map((n,i)=>Math.max(0,n-(s.lastTotals?.[i]??0)))
+        const reset=!s.lastTotals||totals.some((n,i)=>n<s.lastTotals[i])
+        const [input_tokens,cached_input_tokens,output_tokens,reasoning_output_tokens]=reset?totals:totals.map((n,i)=>n-s.lastTotals[i])
         u={input_tokens,cached_input_tokens,output_tokens,reasoning_output_tokens}
       }
       s.lastTotals=totals
@@ -69,7 +82,7 @@ export async function audit(files,ttl,rates,fallback=[]){
     const blocks=Array.isArray(m.content)?m.content:[p]
     let row
     if(u){
-      const codex='cached_input_tokens' in u||type==='token_count'||s.codex||/gpt|codex/.test(s.model)
+      const codex='cached_input_tokens' in u||u.input_tokens_details?.cached_tokens!=null||type==='token_count'||s.codex||/gpt|codex/.test(s.model)
       const read=codex?u.cached_input_tokens??u.input_tokens_details?.cached_tokens??0:u.cache_read_input_tokens??0
       const hour=u.cache_creation?.ephemeral_1h_input_tokens??0
       const write=u.cache_creation_input_tokens??(hour+(u.cache_creation?.ephemeral_5m_input_tokens??0)), out=u.output_tokens??0, input=u.input_tokens??0
@@ -80,7 +93,10 @@ export async function audit(files,ttl,rates,fallback=[]){
       if(row){
         result.duplicates++
         // Streaming fragments may omit earlier input counters or repeat a smaller output.
-        row.fresh=Math.max(row.fresh,fresh);row.read=Math.max(row.read,read)
+        const totalInput=Math.max(row.fresh+row.read,input)
+        row.read=Math.max(row.read,read)
+        row.codex||=codex
+        row.fresh=row.codex?Math.max(0,totalInput-row.read):Math.max(row.fresh,fresh)
         row.write=Math.max(row.write,write);row.hour=Math.max(row.hour,hour)
         row.out=Math.max(row.out,out);row.thinking||=!!u.reasoning_output_tokens
         if(!Number.isFinite(row.time))row.time=time
@@ -98,8 +114,10 @@ export async function audit(files,ttl,rates,fallback=[]){
       if(b?.type==='tool_result'||b?.type==='function_call_output')response(s,b)
     }
   }
+  let fileIndex=0
   for(const file of files){
-    let id=Symbol(),tail=''
+    // Numeric file IDs cannot collide with explicit string session IDs.
+    let id=++fileIndex,tail='',agent=null,sidechain=false
     const clocks=new Map()
     const decoder=new TextDecoder()
     function line(raw){
@@ -109,7 +127,10 @@ export async function audit(files,ttl,rates,fallback=[]){
       if(!x||typeof x!=='object'||Array.isArray(x)){result.skipped++;return}
       const meta=x.type==='session_meta', key=x.sessionId??x.session_id??(meta?x.payload?.id:null)
       if(key)id=String(key)
-      const s=session(id), time=stamp(x.timestamp??x.payload?.timestamp)
+      if(key||'agentId' in x||'isSidechain' in x){
+        agent=x.agentId??null;sidechain=x.isSidechain===true
+      }
+      const s=session(JSON.stringify([id,agent,sidechain])), time=stamp(x.timestamp??x.payload?.timestamp)
       if(meta)s.codex=true
       // Keep undated tool results and compact boundaries next to their preceding event.
       if(Number.isFinite(time))clocks.set(s,time)
@@ -121,12 +142,16 @@ export async function audit(files,ttl,rates,fallback=[]){
     }
     line(tail+decoder.decode())
   }
+  const list=[]
   for(const s of sessions.values()){
+    s.id=list.length+1
+    const before=result.large.length
     s.pending.sort((a,b)=>a.order-b.order)
     for(const {x,time} of s.pending){
       try{ingest(s,x,time)}catch{result.skipped++}
     }
     s.pending=[]
+    if(s.turns.length||result.large.length>before)list.push(s)
   }
   const dot=(a,b)=>a.reduce((sum,n,i)=>sum+BigInt(n)*BigInt(b[i]),0n)
   for(const s of sessions.values()){
@@ -207,7 +232,6 @@ export async function audit(files,ttl,rates,fallback=[]){
     }
     flushLoop()
   }
-  const list=[...sessions.values()]
   for(const item of result.large){
     item.carried=(list[item.session-1].ends.get(item.epoch)??item.turn)-item.turn
     item.tax=Math.ceil(item.bytes/4)*item.carried
