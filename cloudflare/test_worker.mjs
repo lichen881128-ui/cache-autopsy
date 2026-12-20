@@ -1,0 +1,213 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs'
+import {fileURLToPath} from 'node:url'
+import {DatabaseSync} from 'node:sqlite'
+import {Worker} from 'node:worker_threads'
+import {spawnSync} from 'node:child_process'
+import worker,{scoreboard} from './worker.mjs'
+import {audit} from './public/audit.mjs'
+import {engine} from './public/thread.mjs'
+import {prices,cents,money} from './public/prices.mjs'
+import {sample} from './public/sample.mjs'
+import {snapshot,merge,valid,diff} from './public/history.mjs'
+import {draw,cell,csv,preview,markdown,summary,findings} from './public/report.mjs'
+import {hook,settings} from './public/hook.mjs'
+const read=p=>readFileSync(new URL(p,import.meta.url),'utf8')
+const secret='/Users/secret-name/private-repo/sk-ant-xxx.jsonl $(echo INJECT) <img onerror=x>'
+const leaks=/secret-name|private-repo|sk-ant-|INJECT|onerror|\.jsonl|\/Users\//
+const time=n=>new Date(1700000000000+n*1000).toISOString()
+const claude=(n,hit,write,content=[],model='claude-sonnet-4')=>({type:'assistant',timestamp:time(n),message:{model,usage:{input_tokens:10,output_tokens:50,cache_read_input_tokens:hit,cache_creation_input_tokens:write},content}})
+const file=lines=>new File([lines.map(x=>typeof x==='string'?x:JSON.stringify(x)).join('\n')],secret)
+const run=(lines,ttl=300)=>audit([file(lines)],ttl,prices)
+const tool=(id,cmd,name='Bash')=>({type:'tool_use',id,name,input:{command:cmd}})
+const response=(id,content,is_error=true)=>({type:'user',message:{content:[{type:'tool_result',tool_use_id:id,is_error,content}]}})
+const fixture=async i=>audit(sample(i),300,prices)
+test('Claude: integer money, bad line, cold start, split assistant message, full read/write pricing',async()=>{
+  const x=claude(1,0,10000);x.message.id='m'
+  const r=await run([x,x,'{bad','null',claude(2,10000,0)])
+  assert.equal(r.turns,2);assert.equal(r.duplicates,1);assert.equal(r.skipped,2);assert.equal(r.capturedAt,Date.parse(time(2)))
+  assert.equal(r.cold,10000);assert.equal(r.misses.length,0);assert.equal(r.gap,0n)
+  assert.equal(r.total,20n*3000n+100n*15000n+10000n*4050n)
+  assert.equal(cents(4999999n),0n);assert.equal(money(5000000n),'$0.01');assert.equal(money(-1000000000n),'-$1.00')
+})
+test('Cliff threshold, 12.5×, TTL strictly over 300 or 3600, model, compact, residual',async()=>{
+  const a=claude(0,10000,0),b=claude(300,5000,5000)
+  assert.equal((await run([a,b])).misses[0].cause,'Prefix?')
+  b.timestamp=time(301)
+  const r=await run([a,b]);assert.equal(r.misses[0].cause,'TTL');assert.equal(r.misses[0].factor,12.5);assert.equal(r.missCost,17250000n)
+  assert.equal((await run([a,{subtype:'compact_boundary'},b],3600)).misses[0].cause,'Compact')
+  b.message.model='claude-opus-4-6'
+  assert.equal((await run([a,b],3600)).misses[0].cause,'Model')
+  assert.equal((await run([a,claude(400,5001,5000)])).misses.length,0)
+  assert.equal((await run([a,claude(400,0,4999)])).misses.length,0)
+  b.message.usage.cache_creation={ephemeral_1h_input_tokens:5000};b.timestamp=time(3601)
+  const h=await run([a,b],3600);assert.equal(h.misses[0].cause,'TTL');assert.equal(h.misses[0].factor,20)
+})
+test('Codex nested last usage only, cache included in input, 10×, matching function results and exit status',async()=>{
+  const lines=[{type:'session_meta',payload:{id:'s'}},{type:'turn_context',payload:{model:'gpt-5-codex'}}]
+  for(let i=0;i<3;i++)lines.push({type:'response_item',payload:{type:'function_call',call_id:i,name:'exec_command',arguments:JSON.stringify({cmd:secret})}},
+    {type:'event_msg',timestamp:time(i),payload:{type:'token_count',info:{total_token_usage:{input_tokens:999999+i},last_token_usage:{input_tokens:10000,cached_input_tokens:i?0:10000,output_tokens:1}}}},
+    {type:'response_item',payload:{type:'function_call_output',call_id:i,output:'Process exited with code 1\n'+secret}})
+  lines.push(lines.at(-2))
+  const r=await run(lines);assert.equal(r.duplicates,1);assert.equal(r.input,30000);assert.equal(r.read,10000);assert.equal(r.misses[0].factor,10);assert.equal(r.gap,22500000n)
+  assert.equal(r.loops[0].length,3);assert.equal(r.loopCost,r.total);assert.equal(r.loopTokens,30003)
+  assert.doesNotMatch(JSON.stringify(r,(_,v)=>typeof v==='bigint'?String(v):v),leaks)
+})
+test('Same error signature vs normal debugging, success reset and blind edit',async()=>{
+  const make=(same,kind='Bash')=>[0,1,2].flatMap(i=>[claude(i,1,1,[tool(i,kind==='Edit'?secret:'npm test '+i,kind)]),response(i,same?'fatal: identical':['one','two','three'][i])])
+  const r=await run(make(false));assert.equal(r.loops.length,0);assert.equal(r.iterations,2)
+  assert.equal((await run(make(true))).loops.length,1)
+  assert.equal((await run(make(true,'Edit'))).loops[0].blind,true)
+  const a=make(true);a[3]=response(1,'ok',false);assert.equal((await run(a)).loops.length,0)
+})
+test('Oversized UTF-8 output tax stops at compression, top ten only',async()=>{
+  const lines=[claude(0,0,1),...Array.from({length:12},(_,i)=>response(i,'界'.repeat(5500+i))),claude(1,0,1),{type:'compacted'},claude(2,0,1)]
+  const r=await run(lines);assert.equal(r.large.length,10);assert.equal(r.largeCount,12);assert.equal(r.large[0].carried,1);assert.equal(r.large[0].tax,Math.ceil(5511*3/4))
+})
+test('Late compression needs eight consecutive turns; premium probes exclude thinking',async()=>{
+  const lines=Array.from({length:8},(_,i)=>claude(i,110000,0,[tool(i,secret,'Read'),...(i>1?[{type:'thinking'}]:[])],'claude-opus-4-6'))
+  const r=await run(lines);assert.equal(r.lateTokens,8*(110000+10-80000));assert.equal(r.mechanical,2);assert.equal(r.premium,8)
+  assert.equal((await run(lines.slice(1))).lateTokens,0)
+  assert.equal((await run([lines[0]])).mechanical,0)
+})
+test('Calibrated healthy, cliff and loop samples; no cross-file attribution',async()=>{
+  assert.equal((await fixture(0)).misses.length,0);assert.equal((await fixture(1)).misses[0].cause,'TTL')
+  const r=await fixture(2);assert.equal(r.largeCount,1);assert.equal(r.loops[0].length,4)
+  const pair=await audit([file([claude(1,10000,0)]),file([claude(500,0,10000)])],300,prices)
+  assert.equal(pair.sessions.length,2);assert.equal(pair.gap,0n)
+})
+test('PNG canvas exclusively paints numerical aggregates for both themes, never arbitrary input',async()=>{
+  const r=await run([claude(1,80000,0,[tool(0,secret)],secret),response(0,secret.repeat(500)),claude(600,0,80000)])
+  r.title=secret;r.misses[0].label=secret
+  const painted=[],ctx={fillText:(...x)=>painted.push(x),fillRect(){}}
+  for(const light of [false,true]){
+    const c=draw({getContext:()=>ctx},r,{before:51,after:84,saved:5n,text:secret},light)
+    assert.equal(c.width,1200);assert.equal(c.height,675)
+  }
+  assert.doesNotMatch(JSON.stringify(painted),leaks);assert.match(JSON.stringify(painted),/TTL/)
+  for(const text of [csv(r),markdown(r),hook(r),findings(r),summary(r),JSON.stringify(await snapshot(r))])assert.doesNotMatch(text,leaks)
+})
+test('CSV sanitizes invisible, full-width, control and quote boundaries, preview never mutates full export',async()=>{
+  for(const s of ['\u200b ＝bad','\ufeff\t＋sum','\r\n-1','　＠foo','\u2066 =cmd'])assert.ok(cell(s).startsWith(`"'`))
+  assert.equal(cell('x"y'),'"x""y"')
+  const r=await fixture(2);r.rows=Array(5000).fill(r.rows[0]);const full=csv(r)
+  assert.ok(preview(full).length<25000);assert.equal(full.split('\r\n').length,5001)
+  assert.match(markdown(r),/not a bill/);assert.equal(markdown(r).split('\n- ').length,4)
+})
+test('Hook shell: review default, failure streak, reset, capped Bash wrapper, never interpolates logs',async t=>{
+  const home=mkdtempSync(fileURLToPath(new URL('.hook-',import.meta.url)));t.after(()=>rmSync(home,{recursive:true,force:true}))
+  const script=hook(await fixture(2));assert.equal(Object.keys(JSON.parse(settings).hooks).length,3)
+  const invoke=(event,cmd='printf hello',dry='0')=>spawnSync('sh',['-c',script],{encoding:'utf8',env:{...process.env,HOME:home,DRY_RUN:dry},input:JSON.stringify({session_id:secret,hook_event_name:event,tool_name:'Bash',tool_input:{command:cmd}})})
+  for(let i=0;i<3;i++)assert.equal(invoke('PostToolUseFailure').status,0)
+  assert.equal(invoke('PreToolUse').status,2);assert.equal(invoke('PreToolUse','printf hello','1').status,0)
+  assert.equal(invoke('PostToolUse').status,0);assert.equal(invoke('PreToolUse').status,0)
+  const out=JSON.parse(invoke('PreToolUse',`printf '%20000s' test`).stdout).hookSpecificOutput
+  assert.equal(out.permissionDecision,'ask')
+  const capped=spawnSync('bash',['-c',out.updatedInput.command],{encoding:'utf8'})
+  assert.equal(capped.status,0);assert.match(capped.stdout,/CA_OUTPUT_LIMIT/);assert.ok(capped.stdout.length<16500)
+})
+const memory=()=>{const a=new Map();return {getItem:k=>a.get(k),setItem:(k,v)=>a.set(k,v),a}}
+test('Snapshots: 4, dual-key dedup, imported old anchor and baseline retained across tabs',async()=>{
+  const s=memory(),a=await snapshot(await fixture(0)),b=await snapshot(await fixture(2))
+  assert.ok(valid(a));assert.ok(!valid({...a,extra:secret}));assert.ok(!valid({...a,groups:{invalid:[1]}}))
+  const newer=Array.from({length:5},(_,i)=>({...a,capturedAt:a.capturedAt+(i+10)*86400000}))
+  merge(s,newer);merge(s,[a],a)
+  const old={...b,capturedAt:a.capturedAt-86400000}
+  const list=merge(s,[old,old],a);assert.equal(list.length,4);assert.ok(list.some(x=>x.capturedAt===a.capturedAt));assert.ok(diff(list,a))
+  const other=memory();merge(other,[a]);assert.equal(merge(other,[b,b]).length,2);assert.equal(merge(other,[old]).length,3)
+})
+test('Diff uses current fixed prices on both sides, 7 days inclusive, no client clock fallback',async()=>{
+  const a=await snapshot(await fixture(1)),b={...a,capturedAt:a.capturedAt+604800000}
+  const changed={...prices,sonnet:[6000,600,7500,30000]}
+  assert.equal(diff([a,b],b,changed).saved,0n);assert.equal(diff([a],{...b,capturedAt:b.capturedAt+1}),null)
+  assert.equal((await run([{usage:{input_tokens:1}}])).capturedAt,0)
+})
+function database(t){
+  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());sql.exec(read('schema.sql'));sql.exec(read('schema.sql'))
+  return {sql,prepare(q){const stmt=sql.prepare(q);return {first:()=>stmt.get(),all:()=>({results:stmt.all()}),bind:(...args)=>({run:()=>stmt.run(...args)})}}}
+}
+function api(db,path,body,token,admin){
+  return worker.fetch(new Request('https://test'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify(body)}),{DB:db,ADMIN_TOKEN:admin})
+}
+const runEvent={event:'run',real:true,session_hash:'a'.repeat(64),audit_id:'b'.repeat(64),run_type:'initial',session_bucket:'1',turn_bucket:'2-10',rules_hit:[1,2,3,4,5,6]}
+test('SQLite telemetry: UTC starts dedup, non-real excluded, adoption allowlist, Bearer fails closed',async t=>{
+  const db=database(t),post=b=>api(db,'/api/telemetry',b)
+  for(const token of [undefined,'','  '])assert.equal((await api(db,'/ops/scoreboard',undefined,token,token)).status,401)
+  assert.equal((await api(db,'/ops/scoreboard',undefined,'x','y')).status,401)
+  assert.equal((await api(db,'/ops/scoreboard',undefined,'y','y')).status,200)
+  for(const extra of [{real:false},{demo:true},{self_test:true},{exported_action:'csv'},{exported_action:'settings'}])assert.equal((await post({...runEvent,...extra})).status,400)
+  for(let i=0;i<2;i++)await post({...runEvent,event:'start'})
+  assert.equal(db.sql.prepare('SELECT count(*) n FROM ca_runs').get().n,1)
+  await post(runEvent);assert.equal((await scoreboard(db)).adopted,0)
+  for(const exported_action of ['hook','markdown','png'])assert.equal((await post({...runEvent,exported_action})).status,200)
+  const row=await scoreboard(db);assert.equal(row.real_audits,1);assert.equal(row.adoption_pct,100);assert.equal(row.returned,0)
+})
+test('SQLite return window is elapsed seconds, not calendar days; feedback dedup and model pricing',async t=>{
+  const db=database(t)
+  for(const delta of [86399,86400,604800,604801]){
+    db.sql.exec(`INSERT INTO ca_runs(session_hash,audit_id,run_type,created_at) VALUES('${delta}','old','initial',unixepoch()-${delta}),('${delta}','new','recheck_diff',unixepoch())`)
+  }
+  assert.equal((await scoreboard(db)).returned,2)
+  const bug={agent_client:'Codex',rule_name:'Parser',expected:'Detected',actual:'Missing usage'}
+  for(let i=0;i<2;i++)await api(db,'/api/feedback',bug)
+  assert.equal((await scoreboard(db)).bugs,1);assert.equal((await api(db,'/api/feedback',{...bug,actual:secret})).status,400)
+  db.sql.exec("INSERT INTO ca_pricing(model_id,input,cache_read,cache_write,output) VALUES('sonnet',4000,400,5000,16000)")
+  assert.equal((await (await api(db,'/api/model-pricing')).json()).sonnet[0],4000)
+})
+test('Chrome OG and direct assets, privacy-safe UI, four footer destinations',()=>{
+  const png=readFileSync(new URL('public/og.png',import.meta.url));assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');assert.equal(png.subarray(12,16).toString(),'IHDR');assert.equal(png.readUInt32BE(16),1200);assert.equal(png.readUInt32BE(20),630);assert.ok(png.length>10000)
+  const html=read('public/index.html');assert.match(html,/name="description"/);assert.ok(html.includes('https://cache-autopsy.flowwatchdog-hq.workers.dev/og.png'))
+  for(const host of ['audits','cwlog','rdsleak','ddaudit'])assert.ok(html.includes(`https://${host}.dkvv.click/`))
+  assert.doesNotMatch(read('public/app.mjs'),/innerHTML|outerHTML/)
+})
+test('Lazy worker recovers after crash',async()=>{
+  let n=0
+  const compute=engine(()=>{n++;return {terminate(){},postMessage(){if(n===1)this.onerror();else this.onmessage({data:{result:42}})}}})
+  assert.equal(n,0);await assert.rejects(compute());assert.equal(await compute(),42);assert.equal(n,2)
+})
+test('UI offline drop, sample isolation, change invalidation, real start before parse, adoption and Blob revocation',async t=>{
+  const el={},events=[],network=[],store=memory(),clipboard=[]
+  const node=()=>({classList:{remove(){}},click(){},selectedIndex:0,getContext:()=>({fillText(){},fillRect(){}}),toBlob:cb=>cb(new Blob(['png']))})
+  const $=id=>el[id]??=node();$('type').value='hook';$('ttl').value='300';$('results').hidden=true
+  const browser={onLine:false,clipboard:{writeText:async s=>clipboard.push(s)}}
+  const mocks={document:{getElementById:$,createElement:node},window:{addEventListener(){}},localStorage:store,navigator:browser,
+    fetch:async(_,init)=>{const b=JSON.parse(init.body);network.push(b);events.push(b.event);return {ok:true}},
+    Worker:class {
+      constructor(){events.push('create')}
+      addEventListener(k,f){this[k]=f}removeEventListener(k){delete this[k]}
+      async postMessage(args){events.push('parse');const result=await audit(...args);this.message?.();this.onmessage({data:{result}})}
+      terminate(){}
+    }}
+  for(const [k,v] of Object.entries(mocks)){
+    const orig=Object.getOwnPropertyDescriptor(globalThis,k);Object.defineProperty(globalThis,k,{value:v,configurable:true})
+    t.after(()=>{if(orig)Object.defineProperty(globalThis,k,orig);else delete globalThis[k]})
+  }
+  const revoke=URL.revokeObjectURL;t.mock.method(URL,'revokeObjectURL',u=>{events.push('revoke');revoke(u)})
+  await import('./public/app.mjs?ui');assert.deepEqual(events,[])
+  browser.onLine=true;await $('demo').onclick();await $('copy').onclick();assert.equal(store.a.size,0);assert.equal(network.length,0);assert.deepEqual(events,['create','parse','revoke'])
+  browser.onLine=false
+  const select=f=>{const input=$('files');input.value='fake';input.files=[f];input.onchange({target:input});assert.equal(input.value,'');assert.equal($('results').hidden,true);assert.ok($('copy').disabled);assert.equal($('report').textContent,'')}
+  const f=n=>new File([JSON.stringify(claude(n,10000,0,[tool(1,secret)]))], 'private.jsonl')
+  $('aDrop').ondrop({preventDefault(){},dataTransfer:{files:[f(0)]}});await $('run').onclick();assert.equal($('results').hidden,false)
+  select(f(90000));await $('run').onclick();await $('copy').onclick();await $('png').onclick();assert.match($('diff').textContent,/month/);assert.equal(network.length,0)
+  browser.onLine=true;events.length=0;select(new File(['{bad'],'bad.jsonl'));await $('run').onclick();assert.deepEqual(events,['start','parse']);assert.equal(network[0].real,true)
+  select(f(180000));await $('run').onclick();await $('copy').onclick();assert.equal(network.length,3);assert.equal(network[2].exported_action,'hook')
+  $('type').value='csv';$('type').onchange();await $('copy').onclick();assert.equal(network.length,3);assert.doesNotMatch(JSON.stringify(network),leaks)
+  select(new File([],'empty.jsonl'));await $('run').onclick();assert.equal(network.length,3)
+})
+test('100 MB / 50,000 lines streamed across 20 files in an isolated worker under two seconds',async t=>{
+  const make=(obj,n)=>{const s=JSON.stringify(obj);return s.padEnd(n-1,' ')+'\n'}
+  const part=make(claude(0,0,80000),2000)+make(claude(1,80000,0),2000)+make(claude(501,0,80000),2000)+make({usage:{cached_input_tokens:100,input_tokens:200,output_tokens:3},model:'gpt-5'},2000)+make('{broken',2000).replace('"{broken"','{broken  ')
+  const loops=Array.from({length:6},(_,i)=>make(claude(i,80000,0,[tool(i,'npm test')]),2000)+make(response(i,'Error: failed'),2000)).join('')
+  const giant=make(response(77,'X'.repeat(50000)),52000)
+  const filler=make(claude(800,80000,20,[{type:'text',text:'x'.repeat(1650)}]),2000)
+  const data=part+loops+giant+filler.repeat(2432)+Array.from({length:50},()=>make(claude(900,100,0),1000)).join('')
+  const files=Array.from({length:20},()=>new Blob([data]));assert.equal(files[0].size,5000000)
+  const start=performance.now()
+  const w=new Worker(`const {parentPort}=require('node:worker_threads');const audit=${audit.toString()};parentPort.once('message',async a=>parentPort.postMessage(await audit(...a)))`,{eval:true})
+  t.after(()=>w.terminate())
+  const r=await new Promise((resolve,reject)=>{w.once('message',resolve);w.once('error',reject);w.postMessage([files,300,prices])})
+  const ms=performance.now()-start;t.diagnostic(`100 MB / 50k rows: ${ms.toFixed(1)} ms including startup and transfer`)
+  assert.equal(r.skipped,20);assert.equal(r.loops.length,20);assert.equal(r.largeCount,20);assert.equal(r.misses.length,20);assert.ok(ms<2000)
+})

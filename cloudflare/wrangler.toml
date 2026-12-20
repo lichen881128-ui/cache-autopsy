@@ -1,0 +1,11 @@
+name = "cache-autopsy"
+main = "worker.mjs"
+compatibility_date = "2025-05-01"
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/ops/*", "/prices.mjs"]
+[[d1_databases]]
+binding = "DB"
+database_name = "cw-log-audit"
+database_id = "REPLACE_WITH_D1_ID"

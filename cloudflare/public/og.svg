@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+<rect width="1200" height="630" fill="#102635"/>
+<g font-family="Arial,sans-serif" font-weight="bold" fill="#effaf6">
+<text x="70" y="96" font-size="38" fill="#70edbb">CacheAutopsy</text>
+<text x="70" y="230" font-size="86">Where did your</text><text x="70" y="328" font-size="86">tokens go?</text>
+<path d="M760 310h80l47-122 60 208 40-180 39 94h104" stroke="#70edbb" stroke-width="13" fill="none" stroke-linejoin="round"/>
+<text x="70" y="435" font-size="34">12.5× cache rebuilds · Tool loops · Oversized output</text>
+<path d="M70 492H1130" stroke="#43605f" stroke-width="2"/>
+<text x="70" y="560" font-size="28" fill="#70edbb">Claude Code + Codex   /   Local JSONL audit   /   Zero log uploads</text>
+</g></svg>
