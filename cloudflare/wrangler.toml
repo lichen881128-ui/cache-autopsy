@@ -8,4 +8,4 @@ run_worker_first = ["/api/*", "/ops/*", "/prices.mjs"]
 [[d1_databases]]
 binding = "DB"
 database_name = "cw-log-audit"
-database_id = "REPLACE_WITH_D1_ID"
+database_id = "e2d681b5-5de1-4ba3-a096-c0ab3260ab54"
