@@ -11,7 +11,7 @@ import {engine} from './public/thread.mjs'
 import {prices,cents,money} from './public/prices.mjs'
 import {sample} from './public/sample.mjs'
 import {hash,snapshot,merge,valid,diff} from './public/history.mjs'
-import {draw,cell,csv,csvPreview,preview,markdown,summary,findings} from './public/report.mjs'
+import {draw,cell,csv,csvPreview,preview,markdown,summary,findings,plural,bottleneck} from './public/report.mjs'
 import {hook,settings} from './public/hook.mjs'
 const read=p=>readFileSync(new URL(p,import.meta.url),'utf8')
 const secret='/Users/secret-name/private-repo/sk-ant-xxx.jsonl $(echo INJECT) <img onerror=x>'
@@ -71,9 +71,16 @@ test('Late compression needs eight consecutive turns; premium probes exclude thi
   assert.equal((await run(lines.slice(1))).lateTokens,0)
   assert.equal((await run([lines[0]])).mechanical,0)
 })
-test('Calibrated healthy, cliff and loop samples; no cross-file attribution',async()=>{
-  assert.equal((await fixture(0)).misses.length,0);assert.equal((await fixture(1)).misses[0].cause,'TTL')
-  const r=await fixture(2);assert.equal(r.largeCount,1);assert.equal(r.loops[0].length,4)
+test('Calibrated horror, healthy, cliff and loop samples; no cross-file attribution',async()=>{
+  const horror=await fixture(0)
+  assert.equal(horror.grade,'F');assert.ok(horror.gap>=10000000000n)
+  const causes=new Set(horror.misses.map(m=>m.cause))
+  for(const k of ['TTL','Model','Compact','Prefix?'])assert.ok(causes.has(k),`missing ${k}`)
+  assert.ok(horror.loops.some(l=>l.kind==='Edit'&&l.blind&&l.length>=3))
+  assert.ok(horror.largeCount>=1)
+  assert.equal(bottleneck(horror).title,'TTL cliffs')
+  assert.equal((await fixture(1)).misses.length,0);assert.equal((await fixture(2)).misses[0].cause,'TTL')
+  const r=await fixture(3);assert.equal(r.largeCount,1);assert.equal(r.loops[0].length,4)
   const pair=await audit([file([claude(1,10000,0)]),file([claude(500,0,10000)])],300,prices)
   assert.equal(pair.sessions.length,2);assert.equal(pair.gap,0n)
 })
@@ -85,19 +92,27 @@ test('PNG canvas exclusively paints numerical aggregates for both themes, never 
     const c=draw({getContext:()=>ctx},r,{before:51,after:84,saved:5n,text:secret},light)
     assert.equal(c.width,1200);assert.equal(c.height,675)
   }
-  assert.doesNotMatch(JSON.stringify(painted),leaks);assert.match(JSON.stringify(painted),/TTL/)
+  const textDump=JSON.stringify(painted)
+  assert.doesNotMatch(textDump,leaks)
+  assert.match(textDump,/TTL/)
+  assert.match(textDump,/GRADE [ABCDF]/)
+  assert.match(textDump,/1 oversized result/)
+  assert.match(textDump,/1 cliff/)
+  assert.match(textDump,/cacheautopsy\.dkvv\.click/)
+  assert.match(textDump,/API list-price estimate/)
+  assert.equal(plural(1,'loop'),'1 loop');assert.equal(plural(3,'loop'),'3 loops');assert.equal(plural(1,'oversized result'),'1 oversized result')
   for(const text of [csv(r),markdown(r),hook(r),findings(r),summary(r),JSON.stringify(await snapshot(r))])assert.doesNotMatch(text,leaks)
 })
 test('CSV sanitizes invisible, full-width, control and quote boundaries, preview never mutates full export',async()=>{
   for(const s of ['\u200b ＝bad','\ufeff\t＋sum','\r\n-1','　＠foo','\u2066 =cmd'])assert.ok(cell(s).startsWith(`"'`))
   assert.equal(cell('x"y'),'"x""y"')
-  const r=await fixture(2);r.rows=Array(5000).fill(r.rows[0]);const full=csv(r)
+  const r=await fixture(3);r.rows=Array(5000).fill(r.rows[0]);const full=csv(r)
   assert.ok(preview(full).length<25000);assert.equal(full.split('\r\n').length,5001)
   assert.match(markdown(r),/not a bill/);assert.equal(markdown(r).split('\n- ').length,4)
 })
 test('Hook shell: review default, failure streak, reset, capped Bash wrapper, never interpolates logs',async t=>{
   const home=mkdtempSync(fileURLToPath(new URL('.hook-',import.meta.url)));t.after(()=>rmSync(home,{recursive:true,force:true}))
-  const script=hook(await fixture(2));assert.equal(Object.keys(JSON.parse(settings).hooks).length,3)
+  const script=hook(await fixture(3));assert.equal(Object.keys(JSON.parse(settings).hooks).length,3)
   const invoke=(event,cmd='printf hello',dry='0')=>spawnSync('sh',['-c',script],{encoding:'utf8',env:{...process.env,HOME:home,DRY_RUN:dry},input:JSON.stringify({session_id:secret,hook_event_name:event,tool_name:'Bash',tool_input:{command:cmd}})})
   for(let i=0;i<3;i++)assert.equal(invoke('PostToolUseFailure').status,0)
   assert.equal(invoke('PreToolUse').status,2);assert.equal(invoke('PreToolUse','printf hello','1').status,0)
@@ -109,7 +124,7 @@ test('Hook shell: review default, failure streak, reset, capped Bash wrapper, ne
 })
 const memory=()=>{const a=new Map();return {getItem:k=>a.get(k),setItem:(k,v)=>a.set(k,v),a}}
 test('Snapshots: 4, dual-key dedup, imported old anchor and baseline retained across tabs',async()=>{
-  const s=memory(),a=await snapshot(await fixture(0)),b=await snapshot(await fixture(2))
+  const s=memory(),a=await snapshot(await fixture(1)),b=await snapshot(await fixture(3))
   assert.ok(valid(a));assert.ok(!valid({...a,extra:secret}));assert.ok(!valid({...a,groups:{invalid:[1]}}))
   const newer=Array.from({length:5},(_,i)=>({...a,capturedAt:a.capturedAt+(i+10)*86400000}))
   merge(s,newer);merge(s,[a],a)
@@ -118,7 +133,7 @@ test('Snapshots: 4, dual-key dedup, imported old anchor and baseline retained ac
   const other=memory();merge(other,[a]);assert.equal(merge(other,[b,b]).length,2);assert.equal(merge(other,[old]).length,3)
 })
 test('Diff uses current fixed prices on both sides, 7 days inclusive, no client clock fallback',async()=>{
-  const a=await snapshot(await fixture(1)),b={...a,capturedAt:a.capturedAt+604800000}
+  const a=await snapshot(await fixture(2)),b={...a,capturedAt:a.capturedAt+604800000}
   const changed={...prices,sonnet:[6000,600,7500,30000]}
   assert.equal(diff([a,b],b,changed).saved,0n);assert.equal(diff([a],{...b,capturedAt:b.capturedAt+1}),null)
   assert.equal((await run([{usage:{input_tokens:1}}])).capturedAt,0)
@@ -155,10 +170,14 @@ test('SQLite return window is elapsed seconds, not calendar days; feedback dedup
   db.sql.exec("INSERT INTO ca_pricing(model_id,input,cache_read,cache_write,output) VALUES('sonnet',4000,400,5000,16000)")
   assert.equal((await (await api(db,'/api/model-pricing')).json()).sonnet[0],4000)
 })
-test('Chrome OG and direct assets, privacy-safe UI, four footer destinations',()=>{
+test('Chrome OG and direct assets, privacy-safe UI, four footer destinations, zero external fonts/CDN',()=>{
   const png=readFileSync(new URL('public/og.png',import.meta.url));assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');assert.equal(png.subarray(12,16).toString(),'IHDR');assert.equal(png.readUInt32BE(16),1200);assert.equal(png.readUInt32BE(20),630);assert.ok(png.length>10000)
   const html=read('public/index.html');assert.match(html,/name="description"/);assert.ok(html.includes('https://cache-autopsy.flowwatchdog-hq.workers.dev/og.png'))
+  assert.ok(html.includes('https://github.com/lichen881128-ui/zero-upload-cloud-audits'))
+  assert.match(html,/<details[^>]*class="privacy-details"/)
   for(const host of ['audits','cwlog','rdsleak','ddaudit'])assert.ok(html.includes(`https://${host}.dkvv.click/`))
+  assert.doesNotMatch(html,/fonts\.googleapis|fonts\.gstatic|cdn\.jsdelivr|unpkg\.com|cdnjs\./i)
+  assert.doesNotMatch(read('public/style.css'),/@import|https?:\/\//i)
   assert.doesNotMatch(read('public/app.mjs'),/innerHTML|outerHTML/)
 })
 test('Lazy worker recovers after crash',async()=>{
@@ -168,7 +187,7 @@ test('Lazy worker recovers after crash',async()=>{
 })
 test('UI offline drop, sample isolation, change invalidation, real start before parse, adoption and Blob revocation',async t=>{
   const el={},events=[],network=[],store=memory(),clipboard=[]
-  const node=()=>({classList:{remove(){}},click(){},selectedIndex:0,getContext:()=>({fillText(){},fillRect(){}}),toBlob:cb=>cb(new Blob(['png']))})
+  const node=()=>({dataset:{},classList:{remove(){},toggle(){}},setAttribute(){},click(){},selectedIndex:0,getContext:()=>({fillText(){},fillRect(){}}),toBlob:cb=>cb(new Blob(['png']))})
   const $=id=>el[id]??=node();$('type').value='hook';$('ttl').value='300';$('results').hidden=true
   const browser={onLine:false,clipboard:{writeText:async s=>clipboard.push(s)}}
   const mocks={document:{getElementById:$,createElement:node},window:{addEventListener(){}},localStorage:store,navigator:browser,
@@ -185,9 +204,14 @@ test('UI offline drop, sample isolation, change invalidation, real start before 
   }
   const revoke=URL.revokeObjectURL;t.mock.method(URL,'revokeObjectURL',u=>{events.push('revoke');revoke(u)})
   await import('./public/app.mjs?ui');assert.deepEqual(events,[])
+  assert.match($('command').textContent,/Desktop\/claude-logs/)
+  $('kind').selectedIndex=1;$('kind').onchange();assert.match($('command').textContent,/Desktop\/codex-logs/)
+  $('cmdFind').onclick();assert.match($('command').textContent,/find "\$HOME\/\.codex\/sessions"/)
+  $('cmdDesktop').onclick();$('kind').selectedIndex=0;$('kind').onchange()
   browser.onLine=true;await $('demo').onclick();await $('copy').onclick();assert.equal(store.a.size,0);assert.equal(network.length,0);assert.deepEqual(events,['create','parse','revoke'])
+  assert.equal($('kpiGrade').textContent,'Grade F');assert.match($('kpiWaste').textContent,/^\$\d+/);assert.equal($('kpiWorst').textContent,'TTL cliffs')
   browser.onLine=false
-  const select=f=>{const input=$('files');input.value='fake';input.files=[f];input.onchange({target:input});assert.equal(input.value,'');assert.equal($('results').hidden,true);assert.ok($('copy').disabled);assert.equal($('report').textContent,'')}
+  const select=f=>{const input=$('files');input.value='fake';input.files=[f];input.onchange({target:input});assert.equal(input.value,'');assert.equal($('results').hidden,true);assert.ok($('copy').disabled);assert.equal($('report').textContent,'');assert.equal($('kpiWaste').textContent,'');assert.equal($('kpiWorst').textContent,'')}
   const f=n=>new File([JSON.stringify(claude(n,10000,0,[tool(1,secret)]))], 'private.jsonl')
   $('aDrop').ondrop({preventDefault(){},dataTransfer:{files:[f(0)]}});await $('run').onclick();assert.equal($('results').hidden,false)
   select(f(90000));await $('run').onclick();await $('copy').onclick();await $('png').onclick();assert.match($('diff').textContent,/month/);assert.equal(network.length,0)
@@ -285,8 +309,8 @@ test('Hook only counts numeric nonzero status or explicit error',t=>{
 test('Large PNG labels respect right inset including cliff totals',()=>{
   const labels=[],ctx={fillRect(){},fillText:(...args)=>labels.push(args)}
   draw({getContext:()=>ctx},{hit:100,gap:10n**25n,turns:1e12,loops:[],largeCount:1e10,misses:Array(100000).fill({cause:'TTL'})})
-  assert.ok(labels.some(([text,x])=>text==='100000'&&x===1030))
-  for(const [,x,,width] of labels)assert.equal(width,Math.max(40,1136-x))
+  assert.ok(labels.some(([text,x])=>text==='100,000 cliffs'&&x===848))
+  for(const [,x,,width] of labels)assert.ok(x+width<=1136&&width>=40)
 })
 test('Fractional Unix seconds preserve milliseconds',async()=>{
   const r=await run([{...claude(0,0,1),timestamp:1700000000.125}]);assert.equal(r.capturedAt,1700000000125)

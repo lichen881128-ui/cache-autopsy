@@ -11,32 +11,208 @@
 <meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://cache-autopsy.flowwatchdog-hq.workers.dev/og.png">
 <link rel="icon" href="data:,"><link rel="stylesheet" href="./style.css">
 </head><body>
-<header><div class="wrap pair"><strong><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M1 12h5l4-9 4 18 4-9h5"/></svg>CacheAutopsy</strong><b>Zero log uploads · No API keys or token charges</b></div></header>
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <div class="brand-group">
+      <strong class="brand"><svg class="brand-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M1 12h5l4-9 4 18 4-9h5"/></svg>CacheAutopsy</strong>
+      <span class="trust-pill"><span class="dot" aria-hidden="true"></span>Local .jsonl parsing · No log uploads · No API keys</span>
+    </div>
+    <a class="gh-link" href="https://github.com/lichen881128-ui/zero-upload-cloud-audits" target="_blank" rel="noopener noreferrer">
+      <svg aria-hidden="true" viewBox="0 0 24 24" class="gh-icon"><path fill="currentColor" stroke="none" d="M12 2C6.48 2 2 6.58 2 12.24c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.05-.01-1.9-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.85.09-.67.35-1.12.64-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.3 9.3 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.24C22 6.58 17.52 2 12 2z"/></svg>
+      <span>Open Source</span>
+    </a>
+  </div>
+</header>
+
 <main class="wrap">
-<div class="lead"><h1>Where did your tokens go?</h1><p>Trace 12.5× cache rebuilds, repeated errors and bloated tool output in Claude Code or Codex. Once loaded, go offline to audit, generate a guard and export a share card.</p></div>
-<div class="cols">
-<section><div class="pair head"><h2>1. Find session logs</h2><small>Read-only · macOS / Linux</small></div>
-<div class="inset stack"><div class="pair"><select id="kind" aria-label="Agent"><option>Claude Code</option><option>Codex CLI</option></select><button id="copyCmd">Copy command</button></div>
-<pre id="command"></pre><p>Run in Terminal, then choose the listed files. No commands, paths, messages or tool output leave your browser.</p>
-<div class="pair"><label>Sample <select id="sample"><option>Healthy</option><option>TTL collapse</option><option>Bash loop</option></select></label><button id="demo">Try sample →</button></div><small>Samples never send events or save history.</small></div></section>
-<section><div class="pair head"><h2>2. Choose logs</h2><small>Up to 20 files · 100 MB total</small></div>
-<div class="inset stack"><input id="files" hidden type="file" multiple accept=".jsonl"><button class="drop" id="aDrop">Drop or choose .jsonl files <small>Claude Code and Codex can be mixed</small></button>
-<small id="selection">No files selected</small>
-<div class="pair"><h2>3. Audit locally</h2><label>TTL <select id="ttl"><option value="300">5 min</option><option value="3600">1 hour</option></select></label></div>
-<div class="pair"><button disabled id="run" class="primary">Run audit →</button><select aria-label="View" id="view"><option>API equivalent</option><option>Token waste · 5h</option></select></div>
-<details><summary>Public rate presets &amp; assumptions</summary><pre id="rates"></pre><div class="pair"><label>Unknown Claude <select id="claudeRate"><option>sonnet</option><option>opus</option><option>legacyOpus</option><option>haiku</option></select></label><label>Unknown Codex <select id="codexRate"><option>gpt5</option><option>gpt52</option><option>gpt54</option><option>pro</option></select></label></div><small>USD per million tokens: fresh / read / write / output. Claude 1h writes cost 2× fresh when logged. TTL changes attribution only. Standard-context family proxies. Fallback preferences are saved on real runs only. No discounts or long-context surcharges.</small></details></div></section></div>
-<p id="status" role="status"></p>
-<small>Online, real nonempty runs send a random browser ID before parsing once per UTC day, even on failure. Successful audits send only a salted summary digest, size buckets, rule counts, recheck and export type. Four redacted snapshots stay locally. Offline: no events.</small>
-<section id="results" hidden class="result inset stack">
-<div class="pair"><h2 id="summary"></h2><small>Public list-price estimates, not an Anthropic or OpenAI bill</small></div>
-<p id="estimate"></p><small>Ideal: all Claude writes or Codex fresh input after turn one hit cache. An upper bound, not guaranteed savings. Categories overlap. Token share is not a measured Pro/Max quota.</small>
-<details open><summary>Evidence by session and turn</summary><pre id="findings"></pre><small>Cliff: reads fall ≥50% and new writes (Codex uncached input) rise ≥5K. TTL, model and compaction are clues; prefix drift is a residual hypothesis. Oversized outputs assume 4 bytes/token until compaction. Full turn ledger in CSV.</small></details>
-<div class="pair"><h2>Share a redacted card</h2><select id="theme" aria-label="Card theme"><option>Dark</option><option>Light</option></select><button id="png" disabled>Download PNG · 1200 × 675</button></div>
-<canvas id="card" aria-label="Aggregate cache metrics and four causes"></canvas>
-<h2>Prevent the next loop</h2><p>Review both files. Save the script in .claude/ and merge the settings fragment into .claude/settings.json; never replace existing hooks. Requires Python 3 on macOS/Linux. DRY_RUN=1 records only hashed retry state. Set to 0 after testing. Post hooks record failures; PreToolUse blocks the next identical attempt after three failures and requests approval for capped Bash output (200 lines / 16 KiB; merges stderr, uses Bash). Other tools are not rewritten.</p>
-<div class="pair"><select aria-label="Output" id="type"><option value="hook">anti-loop-guard.sh</option><option value="settings">Settings fragment</option><option value="markdown">Markdown brief</option><option value="csv">Turn CSV</option></select><button id="copy" disabled>Copy report</button><button id="download" disabled>Download</button></div><pre id="report"></pre>
-</section>
-<div class="rail stack"><div class="pair"><h2>7-day cost diff</h2><div class="pair"><input type="file" id="history" accept=".json" hidden><button id="load">Import snapshots</button><button id="save">Export snapshots</button></div></div><pre id="diff"></pre></div>
-<details><summary>Report a parser or rule mismatch</summary><div class="pair"><label>Agent <select id="agent"><option>Claude</option><option>Codex</option></select></label><label>Rule <select id="rule"><option>Cache</option><option>Loop</option><option>Output</option><option>Compact</option><option>Model</option><option>Cost</option><option>Parser</option></select></label><label>Expected <select id="expected"><option>Detected</option><option>Ignored</option></select></label><label>Actual <select id="actual"><option>Ignored</option><option>Detected</option><option>Counted twice</option><option>Missing usage</option><option>Incorrect cost</option></select></label><button id="feedback">Send these four choices</button></div></details>
-<footer><nav class="audit-links" aria-label="Related tools">More zero-upload audits <a href="https://audits.dkvv.click/">All</a><a href="https://cwlog.dkvv.click/">CW</a><a href="https://rdsleak.dkvv.click/">RDS</a><a href="https://ddaudit.dkvv.click/">DD</a></nav></footer>
-</main><script type="module" src="./app.mjs"></script></body></html>
+  <section class="hero" aria-label="Introduction and live sample">
+    <div class="hero-copy">
+      <div class="hero-kicker">CLAUDE CODE &amp; CODEX CLI · BROWSER-ONLY FORENSICS</div>
+      <h1>Where did your tokens go?</h1>
+      <p>Trace 12.5× prompt cache cliffs, blind tool loops, and oversized tool outputs directly in your browser. Once loaded, go completely offline to audit logs, generate a guard Hook, and export a zero-leak X card.</p>
+      <div class="hero-actions">
+        <button id="demo" class="hero-cta">Try Live Sample ($13+ Horror Session) →</button>
+        <label class="hero-select-wrap" for="sample">
+          <span class="sr-only">Sample preset</span>
+          <select id="sample" aria-label="Sample preset">
+            <option>Horror Session ($13+ waste)</option>
+            <option>Healthy session</option>
+            <option>TTL collapse</option>
+            <option>Bash loop</option>
+          </select>
+        </label>
+      </div>
+      <small class="hero-note">Samples never send telemetry events or touch localStorage.</small>
+    </div>
+    <div class="hero-term" aria-hidden="true">
+      <div class="term-bar">
+        <span class="term-dots"><i></i><i></i><i></i></span>
+        <span class="term-title">cache-autopsy --local --offline</span>
+      </div>
+      <div class="term-body">
+        <div class="term-row"><span class="tag tag-bad">12.5×</span><span>5m TTL, model switch, compact &amp; prefix cliffs</span></div>
+        <div class="term-row"><span class="tag tag-warn">3-strike</span><span>Blind Edit &amp; Bash loop detector + guard Hook</span></div>
+        <div class="term-row"><span class="tag tag-info">16 KiB+</span><span>Oversized tool_result carried-context tax</span></div>
+        <div class="term-row"><span class="tag tag-good">0 leaks</span><span>1200×675 redacted Canvas PNG battle card</span></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="cols">
+    <section class="panel">
+      <div class="pair head">
+        <h2><span class="step-num">1</span> Grab session logs</h2>
+        <small>Read-only · macOS / Linux</small>
+      </div>
+      <div class="inset stack">
+        <div class="pair">
+          <select id="kind" aria-label="Agent"><option>Claude Code</option><option>Codex CLI</option></select>
+          <button id="copyCmd" class="btn-secondary">Copy command</button>
+        </div>
+        <div class="seg" role="group" aria-label="Log command mode">
+          <button type="button" id="cmdDesktop" class="seg-btn active" aria-pressed="true">Copy latest 5 logs to Desktop (macOS/Linux)</button>
+          <button type="button" id="cmdFind" class="seg-btn" aria-pressed="false">List paths only (find)</button>
+        </div>
+        <pre id="command" class="code-dark"></pre>
+        <p id="cmdHint" class="helper">Copies your 5 newest .jsonl logs to a visible Desktop folder so you bypass hidden ~/.claude directories in Finder. Read-only on source logs.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="pair head">
+        <h2><span class="step-num">2</span> Drop logs &amp; audit locally</h2>
+        <small>Up to 20 files · 100 MB total</small>
+      </div>
+      <div class="inset stack">
+        <input id="files" hidden type="file" multiple accept=".jsonl">
+        <button class="drop" id="aDrop">
+          <span class="drop-title">Drop or choose .jsonl files</span>
+          <small>Claude Code and Codex logs can be mixed · Never uploaded</small>
+        </button>
+        <small id="selection" class="selection-meta">No files selected</small>
+        <div class="pair audit-controls">
+          <label class="inline-label">TTL <select id="ttl"><option value="300">5 min</option><option value="3600">1 hour</option></select></label>
+          <select aria-label="View" id="view"><option>API equivalent</option><option>Token waste · 5h</option></select>
+        </div>
+        <button disabled id="run" class="primary full-btn">Run local audit →</button>
+        <details class="sub-details">
+          <summary>Public rate presets &amp; assumptions</summary>
+          <pre id="rates" class="code-light"></pre>
+          <div class="pair rate-selects">
+            <label>Unknown Claude <select id="claudeRate"><option>sonnet</option><option>opus</option><option>legacyOpus</option><option>haiku</option></select></label>
+            <label>Unknown Codex <select id="codexRate"><option>gpt5</option><option>gpt52</option><option>gpt54</option><option>pro</option></select></label>
+          </div>
+          <small>USD per million tokens: fresh / read / write / output. Claude 1h writes cost 2× fresh when logged. TTL changes attribution only. Standard-context family proxies. Fallback preferences are saved on real runs only. No discounts or long-context surcharges.</small>
+        </details>
+      </div>
+    </section>
+  </div>
+
+  <p id="status" role="status"></p>
+
+  <section id="results" hidden class="panel result inset stack">
+    <div class="pair result-head">
+      <h2 id="summary"></h2>
+      <small>Public list-price estimates, not an Anthropic or OpenAI bill</small>
+    </div>
+
+    <div class="kpi-grid" aria-label="Audit KPI summary">
+      <div class="kpi-card" id="kpiWasteCard">
+        <span class="kpi-label">Estimated Waste</span>
+        <div class="kpi-value" id="kpiWaste"></div>
+        <small class="kpi-sub" id="kpiWasteSub"></small>
+      </div>
+      <div class="kpi-card" id="kpiHitCard">
+        <span class="kpi-label">Cache Hit Rate</span>
+        <div class="kpi-hit-row">
+          <div class="kpi-value" id="kpiHit"></div>
+          <span class="grade-pill" id="kpiGrade"></span>
+        </div>
+        <small class="kpi-sub" id="kpiHitSub"></small>
+      </div>
+      <div class="kpi-card" id="kpiWorstCard">
+        <span class="kpi-label">Worst Bottleneck</span>
+        <div class="kpi-value kpi-value-sm" id="kpiWorst"></div>
+        <small class="kpi-sub" id="kpiWorstSub"></small>
+      </div>
+    </div>
+
+    <p id="estimate" class="estimate-box"></p>
+    <small>Ideal: all Claude writes or Codex fresh input after turn one hit cache. An upper bound, not guaranteed savings. Categories overlap. Token share is not a measured Pro/Max quota.</small>
+
+    <div class="card-block stack">
+      <div class="pair">
+        <h2>Share a redacted X battle card</h2>
+        <div class="pair">
+          <select id="theme" aria-label="Card theme"><option>Dark</option><option>Light</option></select>
+          <button id="png" class="primary" disabled>Download PNG · 1200 × 675</button>
+        </div>
+      </div>
+      <canvas id="card" aria-label="Aggregate cache metrics and four causes"></canvas>
+    </div>
+
+    <details open class="evidence-details">
+      <summary>Evidence by session and turn</summary>
+      <pre id="findings" class="code-dark"></pre>
+      <small>Cliff: reads fall ≥50% and new writes (Codex uncached input) rise ≥5K. TTL, model and compaction are clues; prefix drift is a residual hypothesis. Oversized outputs assume 4 bytes/token until compaction. Full turn ledger in CSV.</small>
+    </details>
+
+    <div class="stack">
+      <h2>Prevent the next loop</h2>
+      <p>Review both files. Save the script in .claude/ and merge the settings fragment into .claude/settings.json; never replace existing hooks. Requires Python 3 on macOS/Linux. DRY_RUN=1 records only hashed retry state. Set to 0 after testing. Post hooks record failures; PreToolUse blocks the next identical attempt after three failures and requests approval for capped Bash output (200 lines / 16 KiB; merges stderr, uses Bash). Other tools are not rewritten.</p>
+      <div class="pair">
+        <select aria-label="Output" id="type">
+          <option value="hook">anti-loop-guard.sh</option>
+          <option value="settings">Settings fragment</option>
+          <option value="markdown">Markdown brief</option>
+          <option value="csv">Turn CSV</option>
+        </select>
+        <div class="pair">
+          <button id="copy" disabled>Copy report</button>
+          <button id="download" disabled>Download</button>
+        </div>
+      </div>
+      <pre id="report" class="code-dark"></pre>
+    </div>
+  </section>
+
+  <div class="rail stack">
+    <div class="pair">
+      <h2>7-day cost diff</h2>
+      <div class="pair">
+        <input type="file" id="history" accept=".json" hidden>
+        <button id="load">Import snapshots</button>
+        <button id="save">Export snapshots</button>
+      </div>
+    </div>
+    <pre id="diff" class="code-light"></pre>
+  </div>
+
+  <details class="feedback-details">
+    <summary>Report a parser or rule mismatch</summary>
+    <div class="pair feedback-controls">
+      <label>Agent <select id="agent"><option>Claude</option><option>Codex</option></select></label>
+      <label>Rule <select id="rule"><option>Cache</option><option>Loop</option><option>Output</option><option>Compact</option><option>Model</option><option>Cost</option><option>Parser</option></select></label>
+      <label>Expected <select id="expected"><option>Detected</option><option>Ignored</option></select></label>
+      <label>Actual <select id="actual"><option>Ignored</option><option>Detected</option><option>Counted twice</option><option>Missing usage</option><option>Incorrect cost</option></select></label>
+      <button id="feedback">Send these four choices</button>
+    </div>
+  </details>
+
+  <footer class="site-footer">
+    <details class="privacy-details">
+      <summary>Privacy &amp; anonymous counters</summary>
+      <p>Online, real nonempty runs send a random browser ID before parsing once per UTC day, even on failure. Successful audits send only a salted summary digest, size buckets, rule counts, recheck and export type. Four redacted snapshots stay locally. Offline: no events. Samples never send events or save history. No commands, paths, messages or tool output ever leave your browser.</p>
+    </details>
+    <nav class="audit-links" aria-label="Related tools">
+      <span>More zero-upload audits</span>
+      <a href="https://audits.dkvv.click/">All</a>
+      <a href="https://cwlog.dkvv.click/">CW</a>
+      <a href="https://rdsleak.dkvv.click/">RDS</a>
+      <a href="https://ddaudit.dkvv.click/">DD</a>
+      <a href="https://github.com/lichen881128-ui/zero-upload-cloud-audits" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </nav>
+  </footer>
+</main>
+<script type="module" src="./app.mjs"></script>
+</body></html>

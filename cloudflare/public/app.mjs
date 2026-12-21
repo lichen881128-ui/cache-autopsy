@@ -1,17 +1,22 @@
 import {engine} from './thread.mjs'
-import {prices} from './prices.mjs'
+import {prices,money} from './prices.mjs'
 import {hash,snapshot,valid,key,merge,diff} from './history.mjs'
 import {sample} from './sample.mjs'
 import {hook,settings} from './hook.mjs'
-import {summary,findings,csv,csvPreview,markdown,preview,png,draw} from './report.mjs'
+import {summary,findings,csv,csvPreview,markdown,preview,png,draw,bottleneck} from './report.mjs'
 const $=id=>document.getElementById(id),say=s=>$('status').textContent=s
 const compute=engine(),memory=new Map()
 const store={getItem(k){try{return localStorage.getItem(k)??memory.get(k)}catch{return memory.get(k)}},
   setItem(k,v){memory.set(k,v);try{localStorage.setItem(k,v)}catch{say('Storage unavailable; history lasts only for this page.')}}}
-let files=[],report,anchor,comparison,payload,generation=0,busy=false,demo=false
+let files=[],report,anchor,comparison,payload,generation=0,busy=false,demo=false,cmdMode='desktop'
 const post=(path,data)=>fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),referrerPolicy:'no-referrer'})
 const send=data=>{if(navigator.onLine&&data)post('telemetry',data).catch(()=>{})}
 const bucket=n=>n===1?'1':n<=10?'2-10':n<=100?'11-100':'101+'
+const toneFor=g=>g==='F'||g==='D'?'bad':g==='C'?'warn':'good'
+function setTone(id,tone){
+  const el=$(id)
+  if(el?.dataset)el.dataset.tone=tone
+}
 function start(){
   if(!navigator.onLine)return
   let session_hash=store.getItem('ca.id')
@@ -40,7 +45,8 @@ function clear(){
   generation++;report=anchor=payload=null;demo=false
   $('results').hidden=true
   for(const id of ['copy','download','png'])$(id).disabled=true
-  for(const id of ['summary','estimate','findings','report'])$(id).textContent=''
+  for(const id of ['summary','estimate','findings','report','kpiWaste','kpiWasteSub','kpiHit','kpiGrade','kpiHitSub','kpiWorst','kpiWorstSub'])$(id).textContent=''
+  for(const id of ['kpiWasteCard','kpiHitCard','kpiGrade','kpiWorstCard'])setTone(id,'')
   $('card').width=0;say('');refresh()
 }
 function controls(){
@@ -61,8 +67,25 @@ $('aDrop').ondragover=e=>{e.preventDefault();$('aDrop').classList.add('over')}
 $('aDrop').ondragleave=()=>$('aDrop').classList.remove('over')
 $('aDrop').ondrop=e=>{e.preventDefault();$('aDrop').ondragleave();select(e.dataTransfer.files)}
 $('ttl').onchange=clear
-$('kind').onchange=()=>{$('command').textContent=`find "${$('kind').selectedIndex?'$HOME/.codex/sessions':'$HOME/.claude/projects'}" -type f -name '*.jsonl' -print`}
-$('kind').onchange()
+function updateCommand(){
+  const codex=!!$('kind').selectedIndex
+  const src=codex?'$HOME/.codex/sessions':'$HOME/.claude/projects'
+  const dest=codex?'$HOME/Desktop/codex-logs':'$HOME/Desktop/claude-logs'
+  $('command').textContent=cmdMode==='desktop'
+    ?`mkdir -p "${dest}" && find "${src}" -type f -name '*.jsonl' -exec ls -t {} + | head -n 5 | while IFS= read -r f; do cp "$f" "${dest}/"; done && (open "${dest}" 2>/dev/null || echo "Ready: ${dest}")`
+    :`find "${src}" -type f -name '*.jsonl' -print`
+  $('cmdHint').textContent=cmdMode==='desktop'
+    ?`Copies your 5 newest .jsonl logs to ${codex?'~/Desktop/codex-logs':'~/Desktop/claude-logs'} so you bypass hidden ${codex?'~/.codex':'~/.claude'} folders in Finder. Read-only on source logs.`
+    :'Lists matching .jsonl file paths in Terminal without copying files. No commands, paths, messages or tool output leave your browser.'
+  $('cmdDesktop').classList?.toggle?.('active',cmdMode==='desktop')
+  $('cmdFind').classList?.toggle?.('active',cmdMode==='find')
+  $('cmdDesktop').setAttribute?.('aria-pressed',String(cmdMode==='desktop'))
+  $('cmdFind').setAttribute?.('aria-pressed',String(cmdMode==='find'))
+}
+$('kind').onchange=updateCommand
+$('cmdDesktop').onclick=()=>{cmdMode='desktop';updateCommand()}
+$('cmdFind').onclick=()=>{cmdMode='find';updateCommand()}
+updateCommand()
 $('rates').textContent=Object.entries(prices).map(([k,a])=>k+'  '+a.map(n=>n/1000).join(' / ')).join('\n')
 const presets=['claudeRate','codexRate']
 for(const id of presets){
@@ -80,8 +103,25 @@ function output(){
 }
 function render(){
   if(!report)return
+  const quota=$('view').selectedIndex===1
+  const tone=toneFor(report.grade)
+  const missed=report.misses.reduce((n,m)=>n+m.rebuilt,0)
+  const pct=(a,b)=>b?Number(a*10000n/b)/100:0
   $('summary').textContent=`${demo?'Sample · ':''}${report.hit}% cache hit · Grade ${report.grade}`
-  $('estimate').textContent=summary(report,$('view').selectedIndex===1)
+  $('kpiWaste').textContent=quota?`${missed.toLocaleString()} tok`:money(report.gap)
+  $('kpiWasteSub').textContent=quota
+    ?`${pct(BigInt(missed),BigInt(report.input))}% of input rebuilt across cliffs`
+    :`of ${money(report.total)} API list-price total (${pct(report.gap,report.total)}%)`
+  setTone('kpiWasteCard',report.gap>0n||missed>0?tone:'good')
+  $('kpiHit').textContent=`${report.hit}%`
+  $('kpiGrade').textContent=`Grade ${report.grade}`
+  $('kpiHitSub').textContent=`${report.read.toLocaleString()} / ${report.input.toLocaleString()} cached input`
+  setTone('kpiHitCard',tone);setTone('kpiGrade',tone)
+  const top=bottleneck(report)
+  $('kpiWorst').textContent=top.title
+  $('kpiWorstSub').textContent=top.detail
+  setTone('kpiWorstCard',top.title==='None detected'?'good':tone)
+  $('estimate').textContent=summary(report,quota)
   $('findings').textContent=findings(report)
   draw($('card'),report,comparison,!!$('theme').selectedIndex)
   output();$('results').hidden=false
@@ -110,6 +150,7 @@ async function run(isDemo){
       }
     }else refresh()
     report=r;render();say(isDemo?'Sample only.':anchor?'Audit complete.':'No valid log timestamp; snapshot not saved.')
+    if(isDemo)$('results').scrollIntoView?.({behavior:'smooth',block:'start'})
   }catch{if(current===generation){clear();say('Audit failed. Retry with a valid session log.')}}
   finally{busy=false;controls()}
 }
