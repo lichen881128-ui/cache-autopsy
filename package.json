@@ -1,0 +1,21 @@
+{
+  "name": "cache-autopsy",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "cache-autopsy": "./bin/cache-autopsy.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "bin/",
+    "cloudflare/public/audit.mjs",
+    "cloudflare/public/hook.mjs",
+    "cloudflare/public/prices.mjs",
+    "cloudflare/public/sample.mjs",
+    "LICENSE",
+    "README.md"
+  ]
+}

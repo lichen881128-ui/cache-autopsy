@@ -173,7 +173,8 @@ test('SQLite return window is elapsed seconds, not calendar days; feedback dedup
 test('Chrome OG and direct assets, privacy-safe UI, four footer destinations, zero external fonts/CDN',()=>{
   const png=readFileSync(new URL('public/og.png',import.meta.url));assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');assert.equal(png.subarray(12,16).toString(),'IHDR');assert.equal(png.readUInt32BE(16),1200);assert.equal(png.readUInt32BE(20),630);assert.ok(png.length>10000)
   const html=read('public/index.html');assert.match(html,/name="description"/);assert.ok(html.includes('https://cache-autopsy.flowwatchdog-hq.workers.dev/og.png'))
-  assert.ok(html.includes('https://github.com/lichen881128-ui/zero-upload-cloud-audits'))
+  assert.ok(html.includes('class="gh-link" href="https://github.com/lichen881128-ui/cache-autopsy"'))
+  assert.ok(html.includes('npx github:lichen881128-ui/cache-autopsy'))
   assert.match(html,/<details[^>]*class="privacy-details"/)
   for(const host of ['audits','cwlog','rdsleak','ddaudit'])assert.ok(html.includes(`https://${host}.dkvv.click/`))
   assert.doesNotMatch(html,/fonts\.googleapis|fonts\.gstatic|cdn\.jsdelivr|unpkg\.com|cdnjs\./i)
