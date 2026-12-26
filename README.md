@@ -81,3 +81,4 @@ npx github:lichen881128-ui/cache-autopsy --export-hook ./guard
 | `--help` / `--version` | Print usage or version |
 
 [MIT](LICENSE) · Copyright 2026 Joshua
+Built by [@joshuatraces](https://x.com/joshuatraces) · sharing real session cache drops and agent rework notes.
